@@ -1,21 +1,7 @@
 # LushView
 
-**TODO: Add description**
-
-## Installation
-
-If [available in Hex](https://hex.pm/docs/publish), the package can be installed
-by adding `lush_view` to your list of dependencies in `mix.exs`:
-
-```elixir
-def deps do
-  [
-    {:lush_view, "~> 0.1.0"}
-  ]
-end
-```
-
-Documentation can be generated with [ExDoc](https://github.com/elixir-lang/ex_doc)
-and published on [HexDocs](https://hexdocs.pm). Once published, the docs can
-be found at <https://hexdocs.pm/lush_view>.
-
+LushView brings smooth browser-driven animation to Phoenix LiveView.
+Describe how values should animate, and LushView handles synchronization
+with the backend according to the reconciliation mode you choose. Animations
+can respond immediately to an action while LiveView continues to update the
+underlying state.

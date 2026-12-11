@@ -1,18 +1,8 @@
 defmodule LushView do
   @moduledoc """
-  Documentation for `LushView`.
+  Reusable temporal vector math and LiveView action handling.
+
+  See `LushView.TemporalVector` for deterministic pixel motion helpers and
+  `LushView.LushActions` for the reserved LiveView action lifecycle hook.
   """
-
-  @doc """
-  Hello world.
-
-  ## Examples
-
-      iex> LushView.hello()
-      :world
-
-  """
-  def hello do
-    :world
-  end
 end

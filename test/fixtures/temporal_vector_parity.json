@@ -1,0 +1,42 @@
+[
+  {
+    "name": "both vector components",
+    "origin": [150, 75],
+    "velocity": [-60, 40],
+    "elapsed_ms": 160,
+    "maximum_ms": 400,
+    "expected": [140.4, 81.4]
+  },
+  {
+    "name": "exact extrapolation endpoint",
+    "origin": [-12.5, 31.25],
+    "velocity": [80, -125],
+    "elapsed_ms": 400,
+    "maximum_ms": 400,
+    "expected": [19.5, -18.75]
+  },
+  {
+    "name": "elapsed time beyond the endpoint remains capped",
+    "origin": [0, 0],
+    "velocity": [20, -10],
+    "elapsed_ms": 800,
+    "maximum_ms": 400,
+    "expected": [8, -4]
+  },
+  {
+    "name": "negative elapsed time clamps to the origin",
+    "origin": [8, 10],
+    "velocity": [2, -3],
+    "elapsed_ms": -25,
+    "maximum_ms": 400,
+    "expected": [8, 10]
+  },
+  {
+    "name": "fractional elapsed milliseconds",
+    "origin": [1, 2],
+    "velocity": [0.5, 1.25],
+    "elapsed_ms": 125,
+    "maximum_ms": 400,
+    "expected": [1.0625, 2.15625]
+  }
+]

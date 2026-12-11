@@ -1,0 +1,42 @@
+[
+  {
+    "name": "reach right endpoint exactly and reverse",
+    "origin_x_px": 340,
+    "velocity_x_px_per_second": 200,
+    "elapsed_ms": 100,
+    "minimum_x_px": 40,
+    "maximum_x_px": 360,
+    "expected_x_px": 360,
+    "expected_velocity_x_px_per_second": -200
+  },
+  {
+    "name": "cross right endpoint and advance back inside",
+    "origin_x_px": 350,
+    "velocity_x_px_per_second": 200,
+    "elapsed_ms": 100,
+    "minimum_x_px": 40,
+    "maximum_x_px": 360,
+    "expected_x_px": 350,
+    "expected_velocity_x_px_per_second": -200
+  },
+  {
+    "name": "cross left endpoint and advance back inside",
+    "origin_x_px": 50,
+    "velocity_x_px_per_second": -200,
+    "elapsed_ms": 100,
+    "minimum_x_px": 40,
+    "maximum_x_px": 360,
+    "expected_x_px": 50,
+    "expected_velocity_x_px_per_second": 200
+  },
+  {
+    "name": "cross both walls over multiple cycles",
+    "origin_x_px": 200,
+    "velocity_x_px_per_second": 800,
+    "elapsed_ms": 1000,
+    "minimum_x_px": 40,
+    "maximum_x_px": 360,
+    "expected_x_px": 360,
+    "expected_velocity_x_px_per_second": -800
+  }
+]
