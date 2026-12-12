@@ -143,4 +143,36 @@ defmodule LushView.LushActionsTest do
     assert socket.assigns.lush_position_pursuits["circle"].target == [20.0, 0.0]
     assert Map.has_key?(socket.assigns.lush_position_pursuits, "circle")
   end
+
+  test "server pursuit enforces the coordinate bounds reported by the client" do
+    socket = %Phoenix.LiveView.Socket{
+      assigns: %{
+        __changed__: %{},
+        x: 45.0,
+        y: 100.0,
+        lush_position_pursuits: %{
+          "circle" => %{
+            position: [45.0, 100.0],
+            target: [39.0, 100.0],
+            target_velocity: [-100.0, 0.0],
+            bounds: [[40.0, 360.0], [40.0, 260.0]],
+            speed: 100.0,
+            updated_at: 1_000,
+            position_assigns: [:x, :y],
+            timestamp_assign: nil
+          }
+        },
+        lush_action_states: %{
+          "circle" => %{position: [45.0, 100.0], velocity: [-100.0, 0.0], timestamp: 1_000}
+        }
+      }
+    }
+
+    socket = LushActions.advance_position_pursuits(socket, 1_500, false)
+
+    assert socket.assigns.x == 40.0
+    assert socket.assigns.lush_action_states["circle"].position == [40.0, 100.0]
+    assert socket.assigns.lush_action_states["circle"].velocity == [0.0, 0.0]
+    assert socket.assigns.lush_position_pursuits == %{}
+  end
 end

@@ -92,9 +92,16 @@ export function extrapolateVectorPx(originPx, velocityPxPerSecond, elapsedMs, ma
 
 function advanceScalarPx(element, attribute, positionPx, velocityPxPerSecond, elapsedMs) {
   const position = positionPx + velocityPxPerSecond * Math.max(elapsedMs, 0) / 1000
+  const bounds = scalarBounds(element, attribute)
+  const boundedPosition = applyAttributeBounds(element, attribute, [position])[0]
+  const movingOutwardAtLimit = bounds && (
+    (boundedPosition <= bounds.minimumPx && velocityPxPerSecond < 0) ||
+    (boundedPosition >= bounds.maximumPx && velocityPxPerSecond > 0)
+  )
+
   return {
-    positionPx: applyAttributeBounds(element, attribute, [position])[0],
-    velocityPxPerSecond,
+    positionPx: boundedPosition,
+    velocityPxPerSecond: movingOutwardAtLimit ? 0 : velocityPxPerSecond,
   }
 }
 
@@ -666,6 +673,55 @@ export function logicalPosition(element, now = performance.now()) {
   return values.length === 2 && values.every(value => value?.length === 1)
     ? values.map(value => value[0])
     : null
+}
+
+/** Read the logical position and its effective velocity after declared bounds. */
+export function logicalMotion(element, now = performance.now()) {
+  if (typeof element?.getAttribute !== "function") return null
+  const state = elementStates.get(element)
+  const prediction = state?.linearPreview ? null : state?.coursePrediction
+  const preview = state?.linearPreview
+  const attributes = prediction?.attributes ?? preview?.attributes
+  if (attributes?.length === 2) {
+    const origin = prediction?.position ?? preview.origin
+    const velocity = prediction?.velocity ?? preview.velocity
+    const elapsedMs = prediction
+      ? Math.max(0, now - prediction.lastRenderedAt)
+      : Math.min(Math.max(0, now - preview.startedAt), preview.limitMs)
+    const advanced = attributes.map((attribute, index) => advanceScalarPx(
+      element, attribute, origin[index], velocity[index], elapsedMs,
+    ))
+    return {
+      position: advanced.map(value => value.positionPx),
+      velocity: advanced.map(value => value.velocityPxPerSecond),
+    }
+  }
+
+  const position = logicalPosition(element, now)
+  if (!position) return null
+  if (state?.heldPosition) return {position, velocity: [0, 0]}
+  const velocityAttributes = [...attributeList(element, "lush-extrapolate-with")].slice(0, 2)
+  const velocity = velocityAttributes.map(attribute => Number(element.getAttribute(attribute)))
+  return velocity.length === 2 && velocity.every(Number.isFinite) ? {position, velocity} : null
+}
+
+/** Read coordinate limits in the order declared by `lush-extrapolate`. */
+export function logicalBounds(element) {
+  if (typeof element?.getAttribute !== "function") return null
+  const attributes = [...attributeList(element, "lush-extrapolate")].slice(0, 2)
+  if (attributes.length !== 2) return null
+  const declarations = new Map()
+  for (const declaration of (element.getAttribute("lush-bounds") || "").trim().split(/\s+/)) {
+    const [attribute, minimum, maximum] = declaration.split(":")
+    const low = Number(minimum)
+    const high = Number(maximum)
+    if (attribute && minimum !== undefined && maximum !== undefined &&
+        Number.isFinite(low) && Number.isFinite(high) && high >= low) {
+      declarations.set(attribute, [low, high])
+    }
+  }
+  const bounds = attributes.map(attribute => declarations.get(attribute) || null)
+  return bounds.some(bound => bound !== null) ? bounds : null
 }
 
 /** Start a temporary linear projection over the target's declared coordinates. */

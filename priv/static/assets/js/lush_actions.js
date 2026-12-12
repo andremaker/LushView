@@ -1,4 +1,4 @@
-import {estimateServerClockOffset, logicalPosition, setServerClockOffset} from "./lush_renderer.js"
+import {estimateServerClockOffset, logicalBounds, logicalPosition, setServerClockOffset} from "./lush_renderer.js"
 
 const ACTION_EVENT = "lush:action"
 const PREVIEW_TIMEOUT_MS = 10_000
@@ -60,6 +60,13 @@ function requestId() {
   return `lush-${Date.now()}-${nextRequestId++}`
 }
 
+function emitMovementTelemetry(element, phase, event, payload) {
+  element?.dispatchEvent?.(new CustomEvent("lush:movement-telemetry", {
+    bubbles: true,
+    detail: {phase, event, payload},
+  }))
+}
+
 export function createLushActionsHook({
   previewLinearAction,
   resolveLinearActionPreview,
@@ -68,7 +75,7 @@ export function createLushActionsHook({
     mounted() {
       this._lushActions?.cleanup()
       const hook = this
-      const root = this.el
+      const root = this.el.hasAttribute?.("data-lush-controller") ? this.el.parentElement : this.el
       rootCleanups.get(root)?.()
       const clockScope = {}
       root.__lushClockScope = clockScope
@@ -188,6 +195,8 @@ export function createLushActionsHook({
 
         try {
           const payload = {id, action, target: target.id}
+          const bounds = logicalBounds(target)
+          if (bounds) payload.bounds = bounds
           if (action === "linear") payload.velocity = velocity
           if (position) {
             payload.position = position
@@ -196,7 +205,9 @@ export function createLushActionsHook({
           }
           if (reconciliationWindowMs !== null) payload.reconciliation_window_ms = reconciliationWindowMs
           if (reconciliationModeValue) payload.reconciliation_mode = reconciliationModeValue
+          emitMovementTelemetry(target, "sent", ACTION_EVENT, payload)
           hook.pushEvent(ACTION_EVENT, payload, reply => {
+            emitMovementTelemetry(target, "received", ACTION_EVENT, reply)
             if (destroyed || !reply || reply.id !== id) return
             finish(id, reply.accepted === true)
           })

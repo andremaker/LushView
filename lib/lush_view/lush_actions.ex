@@ -35,7 +35,10 @@ defmodule LushView.LushActions do
           handle_action(params, socket)
 
         "lush:position_ping", params, socket ->
-          {:halt, refresh_position_target(params, socket)}
+          case refresh_position_target(params, socket) do
+            {:ok, reply, socket} -> {:halt, reply, socket}
+            {:error, socket} -> {:halt, %{accepted: false}, socket}
+          end
 
         "lush:clock_ping", _params, socket ->
           {:halt, %{server_time_ms: System.monotonic_time(:millisecond)}, socket}
@@ -148,8 +151,12 @@ defmodule LushView.LushActions do
     case validate_request(params) do
       {:ok, request} ->
         case accept_input_index(request, socket) do
-          {:ok, socket} -> dispatch(request, socket)
-          :stale -> rejection(request.id, "stale_input", socket)
+          {:ok, socket} ->
+            require_base_speed!(request, socket)
+            dispatch(request, socket)
+
+          :stale ->
+            rejection(request.id, "stale_input", socket)
         end
 
       {:error, reason} ->
@@ -201,6 +208,18 @@ defmodule LushView.LushActions do
     _error -> rejection(request.id, "action_error", socket)
   end
 
+  defp require_base_speed!(request, socket) do
+    config = action_target_config(socket, request.target)
+    reconciliation = Map.get(config, :reconciliation, %{})
+    mode = Map.get(reconciliation, :mode, request.reconciliation_mode)
+    speed = Map.get(config, :base_speed, Map.get(config, :speed_px_per_second))
+
+    if mode == :client_responsive and not (is_number(speed) and speed > 0) do
+      raise ArgumentError,
+            "client-responsive movement target #{inspect(request.target)} requires a positive base_speed"
+    end
+  end
+
   defp reconcile_accepted_action(
          %{requested_position: [_, _]} = request,
          %{position: [_, _], velocity: next_velocity} = reply_fields,
@@ -220,6 +239,14 @@ defmodule LushView.LushActions do
           vector(next_velocity),
           request_position_age_ms(request)
         )
+        |> LushView.Reconciliation.clamp_position(request.bounds)
+
+      next_velocity =
+        LushView.Reconciliation.constrain_velocity(
+          target_position,
+          vector(next_velocity),
+          request.bounds
+        )
 
       {socket, current_position} =
         begin_position_pursuit(
@@ -229,19 +256,23 @@ defmodule LushView.LushActions do
           target_config,
           reply_fields.position,
           target_position,
-          vector(next_velocity)
+          vector(next_velocity),
+          request.bounds
         )
 
       reports = Map.get(socket.assigns, :lush_position_reports, %{})
 
       report = %{
         id: request.id,
-        velocity: vector(next_velocity),
-        timestamp: request.position_timestamp_ms
+        velocity: next_velocity,
+        timestamp: request.position_timestamp_ms,
+        bounds: request.bounds
       }
 
       socket = assign(socket, :lush_position_reports, Map.put(reports, request.target, report))
-      {Map.put(reply_fields, :position, current_position), socket}
+
+      {reply_fields |> Map.put(:position, current_position) |> Map.put(:velocity, next_velocity),
+       socket}
     end
   end
 
@@ -251,10 +282,11 @@ defmodule LushView.LushActions do
   defp refresh_position_target(%{"id" => id, "target" => target} = params, socket) do
     reports = Map.get(socket.assigns, :lush_position_reports, %{})
 
-    with %{id: ^id, velocity: velocity, timestamp: previous} = report <- Map.get(reports, target),
+    with %{id: ^id, timestamp: previous} = report <- Map.get(reports, target),
          {:ok, [_x, _y] = position} <-
            validate_optional_vector(params["position"], "invalid_position"),
-         {:ok, _reported_velocity} <- validate_vector(params["velocity"]),
+         {:ok, [_vx, _vy] = velocity} <- validate_vector(params["velocity"]),
+         {:ok, bounds} <- validate_optional_bounds(params["bounds"]),
          {:ok, timestamp} when is_number(timestamp) <-
            validate_optional_time(params["position_timestamp_ms"]),
          true <- is_nil(previous) or timestamp > previous,
@@ -268,22 +300,53 @@ defmodule LushView.LushActions do
           position_age_ms: age_ms
         })
 
-      endpoint = LushView.Reconciliation.project_position(position, velocity, age)
+      bounds = bounds || Map.get(report, :bounds)
 
-      {socket, _current_position} =
-        begin_position_pursuit(socket, socket, target, config, position, endpoint, velocity)
+      endpoint =
+        LushView.Reconciliation.project_position(position, velocity, age)
+        |> LushView.Reconciliation.clamp_position(bounds)
 
-      assign(
-        socket,
-        :lush_position_reports,
-        Map.put(reports, target, %{report | timestamp: timestamp})
-      )
+      velocity = LushView.Reconciliation.constrain_velocity(endpoint, velocity, bounds)
+
+      {socket, current_position} =
+        begin_position_pursuit(
+          socket,
+          socket,
+          target,
+          config,
+          position,
+          endpoint,
+          velocity,
+          bounds
+        )
+
+      socket =
+        assign(
+          socket,
+          :lush_position_reports,
+          Map.put(reports, target, %{
+            report
+            | velocity: velocity,
+              timestamp: timestamp,
+              bounds: bounds
+          })
+        )
+
+      {:ok,
+       %{
+         accepted: true,
+         server_position: current_position,
+         target_position: endpoint,
+         velocity: velocity,
+         bounds: bounds,
+         position_timestamp_ms: timestamp
+       }, socket}
     else
-      _ -> socket
+      _ -> {:error, socket}
     end
   end
 
-  defp refresh_position_target(_params, socket), do: socket
+  defp refresh_position_target(_params, socket), do: {:error, socket}
 
   defp action_target_config(socket, target) do
     targets =
@@ -310,10 +373,17 @@ defmodule LushView.LushActions do
          target_config,
          reply_position,
          target_position,
-         next_velocity
+         next_velocity,
+         bounds
        ) do
     current_position =
       current_server_position(socket_before_action, target, target_config, reply_position)
+      |> LushView.Reconciliation.clamp_position(bounds)
+
+    target_position = LushView.Reconciliation.clamp_position(target_position, bounds)
+
+    next_velocity =
+      LushView.Reconciliation.constrain_velocity(target_position, next_velocity, bounds)
 
     previous_velocity =
       case Map.get(socket_before_action.assigns, :lush_action_states, %{}) do
@@ -321,9 +391,9 @@ defmodule LushView.LushActions do
         _missing -> vector(Map.get(socket_before_action.assigns, :velocity_px_per_second, [0, 0]))
       end
 
-    next_speed = vector_magnitude(next_velocity)
     speeds = Map.get(socket.assigns, :lush_normal_movement_speeds, %{})
     prior_speed = vector_magnitude(previous_velocity)
+    remembered_speed = Map.get(speeds, target)
 
     configured_speed =
       Map.get(target_config, :base_speed, Map.get(target_config, :speed_px_per_second))
@@ -331,12 +401,25 @@ defmodule LushView.LushActions do
     speed =
       case configured_speed do
         value when is_number(value) and value >= 0 -> value
-        _ when next_speed > 0 -> next_speed
-        _ -> Map.get(speeds, target, prior_speed)
+        _ when is_number(remembered_speed) and remembered_speed >= 0 -> remembered_speed
+        _ when prior_speed > 0 -> prior_speed
+        _ -> 0
       end
 
     socket = assign(socket, :lush_normal_movement_speeds, Map.put(speeds, target, speed))
     socket = put_position_assigns(socket, target, target_config, current_position)
+    action_states = Map.get(socket.assigns, :lush_action_states, %{})
+
+    action_states =
+      case Map.get(action_states, target) do
+        %{velocity: _velocity} = state ->
+          Map.put(action_states, target, Map.put(state, :velocity, next_velocity))
+
+        _missing ->
+          action_states
+      end
+
+    socket = assign(socket, :lush_action_states, action_states)
     pursuits = Map.get(socket.assigns, :lush_position_pursuits, %{})
 
     if speed <= 0 or
@@ -348,6 +431,7 @@ defmodule LushView.LushActions do
         position: current_position,
         target: target_position,
         target_velocity: next_velocity,
+        bounds: bounds,
         speed: speed,
         updated_at: System.monotonic_time(:millisecond),
         position_assigns: position_assign_keys(target_config, socket.assigns),
@@ -452,6 +536,14 @@ defmodule LushView.LushActions do
 
         projected_target =
           LushView.Reconciliation.project_position(pursuit.target, target_velocity, elapsed_ms)
+          |> LushView.Reconciliation.clamp_position(Map.get(pursuit, :bounds))
+
+        target_velocity =
+          LushView.Reconciliation.constrain_velocity(
+            projected_target,
+            target_velocity,
+            Map.get(pursuit, :bounds)
+          )
 
         position =
           LushView.Reconciliation.pursue_position(
@@ -460,6 +552,7 @@ defmodule LushView.LushActions do
             pursuit.speed,
             elapsed_ms
           )
+          |> LushView.Reconciliation.clamp_position(Map.get(pursuit, :bounds))
 
         socket =
           case {pursuit.position_assigns, position} do
@@ -482,7 +575,9 @@ defmodule LushView.LushActions do
               Map.put(
                 states,
                 target,
-                Map.put(state, :position, position) |> Map.put(:timestamp, now)
+                Map.put(state, :position, position)
+                |> Map.put(:velocity, target_velocity)
+                |> Map.put(:timestamp, now)
               )
 
             _missing_state ->
@@ -492,12 +587,12 @@ defmodule LushView.LushActions do
         if position == projected_target and vector_magnitude(target_velocity) == 0 do
           {socket, pending, states}
         else
-          next_pursuit = %{
+          next_pursuit =
             pursuit
-            | position: position,
-              target: projected_target,
-              updated_at: now
-          }
+            |> Map.put(:position, position)
+            |> Map.put(:target, projected_target)
+            |> Map.put(:target_velocity, target_velocity)
+            |> Map.put(:updated_at, now)
 
           {socket, Map.put(pending, target, next_pursuit), states}
         end
@@ -538,6 +633,7 @@ defmodule LushView.LushActions do
          {:ok, velocity} <- validate_vector(velocity),
          {:ok, requested_position} <-
            validate_optional_vector(Map.get(params, "position"), "invalid_position"),
+         {:ok, bounds} <- validate_optional_bounds(Map.get(params, "bounds")),
          {:ok, position_timestamp_ms} <-
            validate_optional_time(Map.get(params, "position_timestamp_ms")),
          {:ok, position_server_timestamp_ms} <-
@@ -557,6 +653,7 @@ defmodule LushView.LushActions do
          requested_velocity: velocity,
          requested_position: requested_position,
          position_timestamp_ms: position_timestamp_ms,
+         bounds: bounds,
          position_server_timestamp_ms: position_server_timestamp_ms,
          position_age_ms: position_age_ms,
          reconciliation_window_ms: reconciliation_window_ms,
@@ -571,6 +668,7 @@ defmodule LushView.LushActions do
          {:ok, input_index} <- validate_input_index(Map.get(params, "input_index")),
          {:ok, requested_position} <-
            validate_optional_vector(Map.get(params, "position"), "invalid_position"),
+         {:ok, bounds} <- validate_optional_bounds(Map.get(params, "bounds")),
          {:ok, position_timestamp_ms} <-
            validate_optional_time(Map.get(params, "position_timestamp_ms")),
          {:ok, position_server_timestamp_ms} <-
@@ -589,6 +687,7 @@ defmodule LushView.LushActions do
          input_index: input_index,
          requested_position: requested_position,
          position_timestamp_ms: position_timestamp_ms,
+         bounds: bounds,
          position_server_timestamp_ms: position_server_timestamp_ms,
          position_age_ms: position_age_ms,
          reconciliation_window_ms: reconciliation_window_ms,
@@ -634,6 +733,27 @@ defmodule LushView.LushActions do
       _invalid_vector -> {:error, reason}
     end
   end
+
+  defp validate_optional_bounds(nil), do: {:ok, nil}
+
+  defp validate_optional_bounds([x_bounds, y_bounds] = bounds) do
+    if valid_bound?(x_bounds) and valid_bound?(y_bounds) and
+         (not is_nil(x_bounds) or not is_nil(y_bounds)) do
+      {:ok, bounds}
+    else
+      {:error, "invalid_bounds"}
+    end
+  end
+
+  defp validate_optional_bounds(_bounds), do: {:error, "invalid_bounds"}
+
+  defp valid_bound?(nil), do: true
+
+  defp valid_bound?([minimum, maximum]) do
+    valid_number?(minimum) and valid_number?(maximum) and maximum >= minimum
+  end
+
+  defp valid_bound?(_bound), do: false
 
   defp validate_optional_window(nil), do: {:ok, nil}
 

@@ -1,4 +1,4 @@
-import {logicalPosition} from "./lush_renderer.js"
+import {logicalBounds, logicalMotion, logicalPosition} from "./lush_renderer.js"
 
 const ACTION_EVENT = "lush:action"
 let nextRequestId = 1
@@ -38,16 +38,23 @@ function reconciliationMode(target) {
   return target?.getAttribute?.("lush-reconcile-mode") || null
 }
 
+function emitMovementTelemetry(element, phase, event, payload) {
+  element?.dispatchEvent?.(new CustomEvent("lush:movement-telemetry", {
+    bubbles: true,
+    detail: {phase, event, payload},
+  }))
+}
+
 export function createLushKeyboardVectorsHook({
   keys = DEFAULT_KEYS,
-  speed = 180,
+  speed,
   previewLinearAction,
   resolveLinearActionPreview,
 } = {}) {
   return {
     mounted() {
       this._lushKeyboardVectors?.cleanup()
-      const root = this.el
+      const root = this.el.hasAttribute?.("data-lush-controller") ? this.el.parentElement : this.el
       let configuredKeys = Object.fromEntries(
         Object.keys(DEFAULT_KEYS).map(direction => [
           direction,
@@ -56,6 +63,9 @@ export function createLushKeyboardVectorsHook({
       )
       const target = root.dataset.keyTarget
       const speedPxPerSecond = Number(root.dataset.keySpeed ?? speed)
+      if (target && (!Number.isFinite(speedPxPerSecond) || speedPxPerSecond <= 0)) {
+        throw new Error("Lush keyboard movement requires a positive base speed via data-key-speed or the hook option.")
+      }
       const pressed = new Set()
       const pendingPreviews = new Map()
       let destroyed = false
@@ -68,19 +78,41 @@ export function createLushKeyboardVectorsHook({
         const action = acceptedAction
         const element = targetElement()
         if (action && reconciliationMode(element) === "client-responsive") {
-          const position = reportedPosition(element)
-          if (position) {
-            this.pushEvent("lush:position_ping", {
+          const motion = logicalMotion(element)
+          if (motion) {
+            const payload = {
               id: action.id,
               target,
-              position,
-              velocity: action.velocity,
+              position: motion.position,
+              velocity: motion.velocity,
+              bounds: logicalBounds(element),
               position_timestamp_ms: performance.now(),
               ...root.__lushPositionTiming?.(),
-            })
+            }
+            emitMovementTelemetry(element, "sent", "lush:position_ping", payload)
+            try {
+              const pending = this.pushEvent("lush:position_ping", payload)
+              Promise.resolve(pending).then(reply => {
+                emitMovementTelemetry(element, "received", "lush:position_ping", reply)
+              }).catch(error => {
+                emitMovementTelemetry(element, "failed", "lush:position_ping", {
+                  id: payload.id,
+                  position_timestamp_ms: payload.position_timestamp_ms,
+                  error: error.message,
+                })
+              })
+            } catch (error) {
+              emitMovementTelemetry(element, "failed", "lush:position_ping", {
+                id: payload.id,
+                position_timestamp_ms: payload.position_timestamp_ms,
+                error: error.message,
+              })
+            }
           }
         }
-        reportTimer = setTimeout(reportPosition, action?.velocity.some(value => value !== 0) ? 100 : 500)
+        if (!destroyed) {
+          reportTimer = setTimeout(reportPosition, acceptedAction?.velocity.some(value => value !== 0) ? 100 : 500)
+        }
       }
 
       const targetElement = () => root.id === target
@@ -115,9 +147,11 @@ export function createLushKeyboardVectorsHook({
             position_timestamp_ms: positionTimestampMs,
             ...positionTiming,
           } : {}),
+          ...(element && logicalBounds(element) ? {bounds: logicalBounds(element)} : {}),
           ...(reconciliationWindowMs !== null ? {reconciliation_window_ms: reconciliationWindowMs} : {}),
           ...(reconciliationModeValue ? {reconciliation_mode: reconciliationModeValue} : {}),
         }
+        emitMovementTelemetry(element, "sent", ACTION_EVENT, payload)
         for (const [previousId, previousElement] of pendingPreviews) {
           resolveLinearActionPreview?.(previousElement, previousId, false)
         }
@@ -126,6 +160,7 @@ export function createLushKeyboardVectorsHook({
         if (previewed) pendingPreviews.set(id, element)
         try {
           this.pushEvent(ACTION_EVENT, payload, reply => {
+            emitMovementTelemetry(element, "received", ACTION_EVENT, reply)
             if (destroyed) return
             const accepted = reply?.accepted === true
             if (id === latestActionId && accepted) acceptedAction = {id, velocity: vector}

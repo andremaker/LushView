@@ -2,6 +2,8 @@ import assert from "node:assert/strict"
 import {readFile} from "node:fs/promises"
 import {
   extrapolateVectorPx,
+  logicalBounds,
+  logicalMotion,
   preserveAnimationAttributes,
   previewLinearAction,
   resolveLinearActionPreview,
@@ -36,6 +38,11 @@ for (const fixture of parityFixtures) {
   assert.equal(previewLinearAction(target, "wall-preview", [200, 0], 0), true)
   test.frame(100)
   assert.equal(Number(target.getAttribute("cx")), 360, "immediate action preview clamps to the declared limit")
+  assert.deepEqual(logicalMotion(target, 100), {
+    position: [360, 150],
+    velocity: [0, 0],
+  }, "logical boundary report stops the velocity at the limit")
+  assert.deepEqual(logicalBounds(target), [[40, 360], [150, 150]])
 }
 
 function harness() {
@@ -164,7 +171,7 @@ const animation = {
     "data-lush-action-id": "start-late",
   }), 11_300)
   test.frame(11_300)
-  assert.equal(target.getAttribute("cx"), "360", "bounded sample keeps position at the limit with velocity intact")
+  assert.equal(target.getAttribute("cx"), "360", "bounded sample keeps position at the limit")
   test.frame(11_400)
   const positionAtLimit = Number(target.getAttribute("cx"))
   assert.equal(positionAtLimit, 360, "the client remains clamped until an authoritative new direction arrives")

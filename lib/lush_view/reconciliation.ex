@@ -24,4 +24,34 @@ defmodule LushView.Reconciliation do
       [x + delta_x / distance * step, y + delta_y / distance * step]
     end
   end
+
+  @doc "Clamp a two-axis position to bounds reported with the movement state."
+  def clamp_position([x, y], [bounds_x, bounds_y]) do
+    [clamp_coordinate(x, bounds_x), clamp_coordinate(y, bounds_y)]
+  end
+
+  def clamp_position(position, _bounds), do: position
+
+  @doc "Stop velocity components that point outward at reported bounds."
+  def constrain_velocity([x, y], [velocity_x, velocity_y], [bounds_x, bounds_y]) do
+    [constrain_component(x, velocity_x, bounds_x), constrain_component(y, velocity_y, bounds_y)]
+  end
+
+  def constrain_velocity(_position, velocity, _bounds), do: velocity
+
+  defp clamp_coordinate(value, [minimum, maximum]) do
+    min(max(value, minimum), maximum)
+  end
+
+  defp clamp_coordinate(value, _bounds), do: value
+
+  defp constrain_component(value, velocity, [minimum, maximum]) do
+    cond do
+      value <= minimum and velocity < 0 -> 0
+      value >= maximum and velocity > 0 -> 0
+      true -> velocity
+    end
+  end
+
+  defp constrain_component(_value, velocity, _bounds), do: velocity
 end

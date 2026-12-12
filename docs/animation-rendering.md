@@ -56,6 +56,12 @@ scalar outside its declared interval. Attributes must contain finite numeric
 tuples of matching width; unsupported values remain under normal LiveView
 patching.
 
+In client-responsive mode, the action and position reports include the limits
+from `lush-bounds` in the same coordinate order as `lush-extrapolate`. Server
+pursuit validates and applies those limits to its own position and projected
+target, and clears velocity components that point outward at a limit. No
+separate server-side copy of the element bounds is needed.
+
 The callback is installed through LiveView's `dom.onBeforeElUpdated`. It
 preserves the current presentation value on the target before patching, so
 LiveView's own rendered state remains authoritative. This callback only sees
@@ -91,6 +97,10 @@ local projection while a request waits for a matching render. Declared
   Set the same `base_speed` on the server action target. Pursuit uses this
   speed and the browser multiplies it by the snap window in seconds.
   Current velocity can change with input, including dropping to zero on release.
+- Client-responsive server targets require a positive `base_speed`. Keyboard
+  movement also requires the matching positive `data-key-speed` value (or an
+  explicit `speed` option passed to the keyboard hook); there is no implicit
+  client speed default.
 - `lush-reconcile-snap-window-ms` is milliseconds. In this
 mode, the default snap distance is the greater of 20 px and the larger of the
 previous or incoming speed multiplied by this window. Speeds use px/s, so the
@@ -111,6 +121,20 @@ restores the previous client position. A preview timeout or preview limit holds
 the current position and ends local velocity; matching IDs acknowledge a
 request without extending that deadline. These client-side divergence checks
 are the only snap decisions; the server does not send a position correction.
+
+## Future course contract
+
+A course may carry a `forced` flag. When the client receives a forced course,
+it invalidates the previous logical course regardless of the reconciliation
+threshold and adopts the new course. When the server rejects an input, it sends
+a new course with the `forced` flag, invalidating the course created from that
+input. Course invalidation and position
+reconciliation are separate decisions: the forced flag does not itself require
+a position snap. Ordinary course identifiers alone do not force invalidation or
+a snap.
+
+This behavior is a specification for the future course implementation. The
+current action handler and renderer do not implement the `forced` flag.
 
 The action request includes the target's current logical position, its client
 timestamp, a server-clock projection when synchronized, and an estimated
