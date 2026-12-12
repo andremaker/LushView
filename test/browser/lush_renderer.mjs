@@ -1,7 +1,6 @@
 import assert from "node:assert/strict"
 import {readFile} from "node:fs/promises"
 import {
-  advanceHorizontalPx,
   extrapolateVectorPx,
   preserveTemporalAttributes,
   previewLinearAction,
@@ -21,19 +20,6 @@ for (const fixture of parityFixtures) {
   })
 }
 
-const bounceFixtures = JSON.parse(await readFile(new URL("../fixtures/motion_bounce_parity.json", import.meta.url), "utf8"))
-for (const fixture of bounceFixtures) {
-  const actual = advanceHorizontalPx(
-    fixture.origin_x_px,
-    fixture.velocity_x_px_per_second,
-    fixture.elapsed_ms,
-    fixture.minimum_x_px,
-    fixture.maximum_x_px,
-  )
-  assert.ok(Math.abs(actual.positionPx - fixture.expected_x_px) < 1e-9, `${fixture.name}: position`)
-  assert.ok(Math.abs(actual.velocityPxPerSecond - fixture.expected_velocity_x_px_per_second) < 1e-9, `${fixture.name}: velocity`)
-}
-
 {
   const test = harness()
   const target = test.element({
@@ -49,7 +35,7 @@ for (const fixture of bounceFixtures) {
   })
   assert.equal(previewLinearAction(target, "wall-preview", [200, 0], 0), true)
   test.frame(100)
-  assert.equal(Number(target.getAttribute("cx")), 350, "immediate action preview reflects using the same pixel math")
+  assert.equal(Number(target.getAttribute("cx")), 360, "immediate action preview clamps to the declared limit")
 }
 
 function harness() {
@@ -167,26 +153,26 @@ const temporal = {
   assert.equal(Number(target.getAttribute("cx")), 276, "client follows its predicted path while divergence is below threshold")
 
   test.frame(11_290)
-  assert.equal(Number(target.getAttribute("cx")), 337.8, "client prediction reflects at the wall with the server's pixel math")
+  assert.equal(Number(target.getAttribute("cx")), 360, "client prediction clamps to the declared limit")
   preserveTemporalAttributes(target, test.element({
     id: "responsive-orb",
     cx: "360",
     cy: "150",
     ...responsive,
-    "data-vx": "-180",
+    "data-vx": "180",
     "phx-temporal-time": "2200",
     "data-lush-action-id": "start-late",
   }), 11_300)
   test.frame(11_300)
-  assert.equal(target.getAttribute("cx"), "336", "same-course reversal sample does not replace the predicted path")
+  assert.equal(target.getAttribute("cx"), "360", "bounded sample keeps position at the limit with velocity intact")
   test.frame(11_400)
-  const positionAfterReversal = Number(target.getAttribute("cx"))
-  assert.ok(positionAfterReversal < 360, "reversed server course continues back from the wall")
+  const positionAtLimit = Number(target.getAttribute("cx"))
+  assert.equal(positionAtLimit, 360, "the client remains clamped until an authoritative new direction arrives")
 
   assert.equal(previewLinearAction(target, "stop-late", [0, 0], 11_400), true)
   test.frame(11_450)
   const frozenPosition = Number(target.getAttribute("cx"))
-  assert.equal(frozenPosition, positionAfterReversal, "stop preview freezes immediately")
+  assert.equal(frozenPosition, positionAtLimit, "stop preview freezes immediately")
   preserveTemporalAttributes(target, test.element({
     id: "responsive-orb",
     cx: "351",
@@ -479,9 +465,9 @@ const temporal = {
   }), 10_100)
   test.frame(10_100)
   test.frame(10_230)
-  assert.equal(from.getAttribute("cx"), "360", "browser reaches the wall at the same elapsed time as the server")
+  assert.equal(from.getAttribute("cx"), "360", "browser clamps the outgoing prediction to the limit")
   test.frame(10_260)
-  assert.equal(from.getAttribute("cx"), "354", "browser continues inward after reflecting instead of freezing at the wall")
+  assert.equal(from.getAttribute("cx"), "360", "generic bounded prediction stays at the limit")
 }
 
 {
@@ -576,4 +562,4 @@ const temporal = {
   setServerClockOffset(null, scope)
 }
 
-console.log("LiveView temporal rendering, reflected wall prediction, and vector parity checks passed")
+console.log("LiveView temporal rendering, bounded extrapolation, and vector parity checks passed")

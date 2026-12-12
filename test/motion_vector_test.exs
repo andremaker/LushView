@@ -20,29 +20,20 @@ defmodule LushView.MotionVectorTest do
     end)
   end
 
-  test "horizontal motion reflects at the shared pixel walls" do
-    Path.join(__DIR__, "fixtures/motion_bounce_parity.json")
-    |> File.read!()
-    |> JSON.decode!()
-    |> Enum.each(fn fixture ->
-      {actual_x, actual_velocity} =
-        MotionVector.advance_horizontal_px(
-          fixture["origin_x_px"],
-          fixture["velocity_x_px_per_second"],
-          fixture["elapsed_ms"],
-          fixture["minimum_x_px"],
-          fixture["maximum_x_px"]
-        )
+  test "bounded advancement clamps position and preserves velocity" do
+    assert MotionVector.advance_bounded_px(350, 200, 100, 40, 360) == {360, 200}
+    assert MotionVector.advance_bounded_px(50, -200, 100, 40, 360) == {40, -200}
+    assert MotionVector.advance_bounded_px(150, 20, -100, 150, 150) == {150, 20}
+  end
 
-      assert_in_delta actual_x, fixture["expected_x_px"], 1.0e-9, fixture["name"]
+  test "keyboard vector browser hook handles configurable keys and key release" do
+    node = System.find_executable("node")
+    assert node, "Node.js is required for the browser keyboard harness"
 
-      assert_in_delta actual_velocity,
-                      fixture["expected_velocity_x_px_per_second"],
-                      1.0e-9,
-                      fixture["name"]
-
-      assert actual_x >= fixture["minimum_x_px"] and actual_x <= fixture["maximum_x_px"]
-    end)
+    script = Path.join(__DIR__, "browser/lush_keyboard_vectors.mjs")
+    {output, status} = System.cmd(node, [script], stderr_to_stdout: true)
+    assert status == 0, output
+    assert output =~ "local previews, release handling, and missing-target isolation passed"
   end
 
   test "browser runtime and deterministic animation-frame harness pass" do
@@ -52,7 +43,7 @@ defmodule LushView.MotionVectorTest do
     script = Path.join(__DIR__, "browser/lush_renderer.mjs")
     {output, status} = System.cmd(node, [script], stderr_to_stdout: true)
     assert status == 0, output
-    assert output =~ "reflected wall prediction, and vector parity checks passed"
+    assert output =~ "bounded extrapolation and vector parity checks passed"
   end
 
   defp assert_vector_close(actual, expected, message) do

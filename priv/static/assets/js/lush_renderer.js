@@ -86,46 +86,7 @@ export function extrapolateVectorPx(originPx, velocityPxPerSecond, elapsedMs, ma
   return originPx.map((coordinatePx, index) => coordinatePx + velocityPxPerSecond[index] * elapsedSeconds)
 }
 
-// Keep the operation order and wall-crossing rule aligned with
-// LushView.MotionVector.advance_horizontal_px/5.
-export function advanceHorizontalPx(positionPx, velocityPxPerSecond, elapsedMs, minimumPx, maximumPx) {
-  let position = positionPx
-  let velocity = velocityPxPerSecond
-  let remaining = Math.max(elapsedMs, 0) / 1000
-
-  while (remaining > 0 && velocity !== 0) {
-    if (velocity > 0) {
-      const toWall = (maximumPx - position) / velocity
-      if (toWall <= remaining) {
-        position = maximumPx
-        velocity = -velocity
-        remaining -= toWall
-      } else {
-        position += velocity * remaining
-        remaining = 0
-      }
-    } else {
-      const toWall = (position - minimumPx) / -velocity
-      if (toWall <= remaining) {
-        position = minimumPx
-        velocity = -velocity
-        remaining -= toWall
-      } else {
-        position += velocity * remaining
-        remaining = 0
-      }
-    }
-  }
-
-  return {positionPx: position, velocityPxPerSecond: velocity}
-}
-
 function advanceScalarPx(element, attribute, positionPx, velocityPxPerSecond, elapsedMs) {
-  const bounds = scalarBounds(element, attribute)
-  if (bounds && bounds.maximumPx > bounds.minimumPx) {
-    return advanceHorizontalPx(positionPx, velocityPxPerSecond, elapsedMs, bounds.minimumPx, bounds.maximumPx)
-  }
-
   const position = positionPx + velocityPxPerSecond * Math.max(elapsedMs, 0) / 1000
   return {
     positionPx: applyAttributeBounds(element, attribute, [position])[0],
@@ -169,9 +130,8 @@ function snapshotValue(element, samples, attribute, timestamp, canExtrapolate, m
   if (velocityAttribute) {
     const velocity = latest.values.get(velocityAttribute)
     if (!velocity || velocity.length !== current.length) return current
-    const bounds = current.length === 1 ? scalarBounds(element, attribute) : null
-    if (bounds && bounds.maximumPx > bounds.minimumPx) {
-      return [advanceHorizontalPx(current[0], velocity[0], age, bounds.minimumPx, bounds.maximumPx).positionPx]
+    if (current.length === 1) {
+      return [advanceScalarPx(element, attribute, current[0], velocity[0], age).positionPx]
     }
     return extrapolateVectorPx(current, velocity, age, maximumExtrapolation)
   }
@@ -325,19 +285,15 @@ function renderLinearPreview(element, state, now) {
   if (!preview) return false
 
   const elapsedMs = Math.min(Math.max(0, now - preview.startedAt), preview.limitMs)
-  const elapsedSeconds = elapsedMs / 1000
   for (let index = 0; index < preview.attributes.length; index++) {
     const attribute = preview.attributes[index]
-    const bounds = scalarBounds(element, attribute)
-    const projected = bounds && bounds.maximumPx > bounds.minimumPx
-      ? advanceHorizontalPx(
-          preview.origin[index],
-          preview.velocity[index],
-          elapsedMs,
-          bounds.minimumPx,
-          bounds.maximumPx,
-        ).positionPx
-      : preview.origin[index] + preview.velocity[index] * elapsedSeconds
+    const projected = advanceScalarPx(
+      element,
+      attribute,
+      preview.origin[index],
+      preview.velocity[index],
+      elapsedMs,
+    ).positionPx
     const value = applyAttributeBounds(element, attribute, [projected])[0]
     const current = element.getAttribute(attribute)
     if (current !== null) element.setAttribute(attribute, formatNumbers([value], current))

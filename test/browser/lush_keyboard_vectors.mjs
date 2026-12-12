@@ -1,0 +1,144 @@
+import assert from "node:assert/strict"
+import {createLushKeyboardVectorsHook} from "../../priv/static/assets/js/lush_keyboard_vectors.js"
+
+const documentListeners = new Map()
+const windowListeners = new Map()
+globalThis.document = {
+  addEventListener(name, listener) { documentListeners.set(name, listener) },
+  removeEventListener(name) { documentListeners.delete(name) },
+}
+globalThis.window = {
+  addEventListener(name, listener) { windowListeners.set(name, listener) },
+  removeEventListener(name) { windowListeners.delete(name) },
+}
+globalThis.CustomEvent = class {
+  constructor(type, {detail, bubbles = false} = {}) {
+    this.type = type
+    this.detail = detail
+    this.bubbles = bubbles
+  }
+}
+
+const rootListeners = new Map()
+const schemeListeners = new Map()
+const scheme = {value: "arrows"}
+const target = {id: "motion-circle"}
+const root = {
+  id: "view-root",
+  dataset: {keyTarget: "motion-circle", keySpeed: "180"},
+  contains(element) { return element === this || element?.insideRoot === true },
+  querySelector(selector) { return selector === "[data-key-scheme]" ? scheme : null },
+  querySelectorAll(selector) { return selector === "[id]" ? [target] : [] },
+  addEventListener(name, listener) {
+    if (!rootListeners.has(name)) rootListeners.set(name, new Set())
+    rootListeners.get(name).add(listener)
+  },
+  removeEventListener(name, listener) { rootListeners.get(name)?.delete(listener) },
+  dispatchEvent(event) {
+    for (const listener of rootListeners.get(event.type) || []) listener(event)
+    return true
+  },
+}
+Object.assign(scheme, {
+  addEventListener(name, listener) { schemeListeners.set(name, listener) },
+  removeEventListener(name) { schemeListeners.delete(name) },
+})
+const events = []
+const replies = []
+const previews = []
+const resolutions = []
+const hook = {
+  el: root,
+  pushEvent(name, payload, callback) {
+    events.push({name, payload})
+    replies.push(callback)
+  },
+}
+const lifecycle = createLushKeyboardVectorsHook({
+  previewLinearAction(element, id, velocity) {
+    previews.push({element, id, velocity})
+    return true
+  },
+  resolveLinearActionPreview(element, id, accepted) { resolutions.push({element, id, accepted}) },
+})
+lifecycle.mounted.call(hook)
+
+function key(name, code, element = {insideRoot: true}) {
+  let prevented = false
+  documentListeners.get(name)({code, target: element, preventDefault() { prevented = true }})
+  return prevented
+}
+
+assert.equal(key("keydown", "ArrowUp"), true)
+assert.deepEqual(events.at(-1).payload.velocity, [0, -180])
+assert.equal(events.at(-1).payload.action, "linear")
+assert.deepEqual(previews.at(-1), {
+  element: target,
+  id: events.at(-1).payload.id,
+  velocity: [0, -180],
+})
+replies.at(-1)({id: events.at(-1).payload.id, accepted: true})
+root.dispatchEvent(new CustomEvent("lush:action:handoff", {detail: {id: events.at(-1).payload.id}}))
+assert.equal(resolutions.at(-1).accepted, true)
+
+assert.equal(key("keydown", "ArrowRight"), true)
+assert.ok(Math.abs(events.at(-1).payload.velocity[0] - Math.SQRT1_2 * 180) < 1e-9)
+assert.ok(Math.abs(events.at(-1).payload.velocity[1] + Math.SQRT1_2 * 180) < 1e-9)
+key("keyup", "ArrowUp")
+assert.deepEqual(events.at(-1).payload.velocity, [180, 0])
+assert.equal(resolutions.at(-1).accepted, false, "a new vector replaces the previous pending preview")
+key("keyup", "ArrowRight")
+assert.equal(events.at(-1).payload.action, "stop")
+assert.equal("velocity" in events.at(-1).payload, false)
+replies.at(-1)({id: events.at(-1).payload.id, accepted: false})
+assert.equal(resolutions.at(-1).accepted, false, "rejected input rolls its preview back")
+
+const eventsBeforeBodyFocus = events.length
+assert.equal(key("keydown", "ArrowDown", {tagName: "BODY"}), true)
+assert.deepEqual(events.at(-1).payload.velocity, [0, 180])
+key("keyup", "ArrowDown", {tagName: "BODY"})
+assert.equal(events.at(-1).payload.action, "stop")
+
+const eventsBeforeEditableFocus = events.length
+assert.equal(key("keydown", "ArrowLeft", {tagName: "INPUT"}), false)
+assert.equal(events.length, eventsBeforeEditableFocus, "focused form fields keep their arrow keys")
+
+scheme.value = "wasd"
+schemeListeners.get("change")()
+key("keydown", "KeyW")
+assert.deepEqual(events.at(-1).payload.velocity, [0, -180])
+windowListeners.get("blur")()
+assert.equal(events.at(-1).payload.action, "stop", "blur clears held keys")
+assert.equal(documentListeners.size, 2)
+lifecycle.destroyed.call(hook)
+assert.equal(documentListeners.size, 0)
+assert.equal(windowListeners.size, 0)
+assert.equal(rootListeners.get("lush:action:handoff").size, 0)
+
+const noTargetRoot = {
+  id: "linear-demo-root",
+  dataset: {},
+  contains(element) { return element?.insideRoot === true },
+  querySelector() { return null },
+  querySelectorAll() { return [target] },
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent() { return true },
+}
+const eventsBeforeNoTarget = events.length
+const noTargetHook = {
+  el: noTargetRoot,
+  pushEvent(name, payload) { events.push({name, payload}) },
+}
+lifecycle.mounted.call(noTargetHook)
+let noTargetPrevented = false
+documentListeners.get("keydown")({
+  code: "ArrowUp",
+  target: {insideRoot: true},
+  preventDefault() { noTargetPrevented = true },
+})
+assert.equal(noTargetPrevented, false, "a view without a keyboard target must not intercept arrows")
+assert.equal(events.length, eventsBeforeNoTarget, "a view without a keyboard target sends no action")
+lifecycle.destroyed.call(noTargetHook)
+
+console.log("Keyboard vectors, local previews, release handling, and missing-target isolation passed")

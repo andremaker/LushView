@@ -32,16 +32,16 @@ position_px = origin_px + velocity_px_per_second * elapsed_seconds
 velocity attribute in declaration order. When omitted, the renderer estimates
 velocity from the latest two timestamped samples. Un-timestamped changes use
 arrival-based interpolation via `phx-temporal-duration` (default 150 ms).
-For a scalar coordinate with explicit velocity and a nonzero-width declaration
-in `phx-temporal-bounds`, extrapolation reflects velocity at either bound. The
-Elixir and JavaScript implementations use the same pixel integration and wall
-crossing rule. Other bounded values are clamped to their declared interval.
+Scalar values declared in `phx-temporal-bounds` are clamped to their interval
+after extrapolation and visual correction. `MotionVector.advance_bounded_px/5`
+projects a position linearly, clamps it to the supplied limits, and preserves
+the supplied velocity.
 
 For timestamped elements, the browser estimates a server clock offset from
 sample arrivals and renders behind that estimate by `phx-temporal-buffer`
 (default 80 ms). Explicit vector
-extrapolation is capped by `phx-temporal-max-extrapolation` (default 100 ms). This is a prediction horizon, not a time-to-wall value. No
-clock synchronization protocol is implied: the offset is a
+extrapolation is capped by `phx-temporal-max-extrapolation` (default 100 ms).
+No clock synchronization protocol is implied: the offset is a
 per-element minimum-arrival estimate.
 
 `phx-reconcile="cx cy"` adds a temporary visual offset when a new snapshot is
@@ -65,10 +65,8 @@ renderer behavior require application-specific testing before broad adoption.
 
 The SVG demo is fixed at 400 by 300 CSS pixels with an equal viewBox, so each
 SVG coordinate is one CSS pixel. Narrow windows scroll horizontally instead
-of scaling the coordinate system. Its server advances and reflects the ball
-every 100 ms; the browser uses the same reflection rule during a 1500 ms
-prediction horizon. The JS harness and Elixir tests consume the same fixtures
-under `test/fixtures/` for vector math and wall reflection.
+of scaling the coordinate system. The demo server and browser both clamp the
+ball's position to its configured limits while retaining its velocity there.
 
 ## Client-responsive mode (opt-in)
 
@@ -122,8 +120,8 @@ If a preview exceeds its time limit, it holds at the position reached by the
 shared pixel motion calculation until a matching sample, rejection, or timeout
 resolves it.
 
-The deterministic browser harness verifies shared vector and wall-reflection
-fixtures, a 400 ms delayed start, same-course samples, reversal, an accepted
+The deterministic browser harness verifies shared vector fixtures, bounded
+prediction, a 400 ms delayed start, same-course samples, an accepted
 stop, repeated stop samples through the original 350 ms correction deadline,
 rejected-stop resumption, and a 622 px divergence that exceeds the 270 px
 configured threshold and snaps. These checks exercise timestamp projection and
