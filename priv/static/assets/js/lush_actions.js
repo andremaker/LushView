@@ -75,7 +75,22 @@ export function createLushActionsHook({
     mounted() {
       this._lushActions?.cleanup()
       const hook = this
-      const root = this.el.hasAttribute?.("data-lush-controller") ? this.el.parentElement : this.el
+      const root = this.el
+      const originalPushEvent = hook.pushEvent
+      const controller = globalThis.document?.createElement?.("span") || null
+      if (controller) {
+        controller.id = `${root.id || "lush-view"}-controller`
+        controller.hidden = true
+        controller.setAttribute("aria-hidden", "true")
+        root.insertAdjacentElement("afterend", controller)
+      }
+
+      if (controller) hook.pushEvent = (event, payload, onReply) => {
+        const view = hook.__view()
+        const pending = view.pushHookEvent(controller, null, event, payload || {})
+        if (onReply) pending.then(({reply, ref}) => onReply(reply, ref), () => {})
+        return pending.then(({reply}) => reply)
+      }
       rootCleanups.get(root)?.()
       const clockScope = {}
       root.__lushClockScope = clockScope
@@ -149,6 +164,8 @@ export function createLushActionsHook({
         setServerClockOffset(null, clockScope)
         if (root.__lushPositionTiming === getPositionTiming) delete root.__lushPositionTiming
         if (root.__lushClockScope === clockScope) delete root.__lushClockScope
+        hook.pushEvent = originalPushEvent
+        controller?.remove()
         root.removeEventListener("click", onClick)
         root.removeEventListener("lush:action:handoff", onHandoff)
         if (rootCleanups.get(root) === cleanup) rootCleanups.delete(root)

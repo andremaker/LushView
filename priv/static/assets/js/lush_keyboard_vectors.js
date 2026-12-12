@@ -54,7 +54,7 @@ export function createLushKeyboardVectorsHook({
   return {
     mounted() {
       this._lushKeyboardVectors?.cleanup()
-      const root = this.el.hasAttribute?.("data-lush-controller") ? this.el.parentElement : this.el
+      const root = this.el
       let configuredKeys = Object.fromEntries(
         Object.keys(DEFAULT_KEYS).map(direction => [
           direction,
