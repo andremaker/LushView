@@ -4,15 +4,21 @@ defmodule LushView.LushActions do
 
   A LiveView may implement `handle_lush_action/2` and return either
   `{:accept, reply_fields, socket}` or `{:reject, reason, socket}`. In
-  `:client_responsive` mode, the library advances position assigns toward the
-  validated client logical-position target on timed server ticks. It uses
-  `:x` and `:y` when present; a target may override those names with
-  `position_assigns: [:left, :top]` in `:action_targets`. If the callback is
-  absent, the configured default linear handler is used.
+  `:client_responsive` mode, the library advances position toward the validated
+  client logical-position target on timed server ticks. A target may opt into
+  application assigns with `position_assigns: [:x, :y]` in `:action_targets`;
+  without that mapping, position stays in library-private socket state. If the
+  callback is absent, the configured default linear handler is used.
   """
 
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [attach_hook: 4]
+
+  alias LushView.ActionCourse
+  alias LushView.MotionVector
+
+  @runtime_key :lush_view
+  @default_render_assign :lush
 
   @callback handle_lush_action(request :: map(), socket :: Phoenix.LiveView.Socket.t()) ::
               {:accept, reply_fields :: map(), Phoenix.LiveView.Socket.t()}
@@ -23,13 +29,18 @@ defmodule LushView.LushActions do
   @max_target_length 128
   @max_abs_velocity 100_000
   @pursuit_tick_ms 16
+  @default_action_tick_interval_ms 100
 
   @doc "Attach the reserved action event handler from a LiveView `on_mount`."
-  def on_mount(:default, _params, _session, socket) do
+  def on_mount(:default, params, session, socket),
+    do: on_mount({:default, @default_render_assign}, params, session, socket)
+
+  def on_mount({:default, render_assign}, _params, _session, socket)
+      when is_atom(render_assign) and not is_nil(render_assign) do
     socket =
       socket
-      |> assign(:lush_position_pursuits, %{})
-      |> assign(:lush_position_pursuit_scheduled?, false)
+      |> update_runtime(%{pursuits: %{}, pursuit_scheduled?: false, render_assign: render_assign})
+      |> initialize_render_state(render_assign)
       |> attach_hook(:lush_actions, :handle_event, fn
         "lush:action", params, socket ->
           handle_action(params, socket)
@@ -52,11 +63,19 @@ defmodule LushView.LushActions do
         :lush_position_pursuit_tick, socket ->
           {:halt, advance_position_pursuits(socket)}
 
+        :lush_action_tick, socket ->
+          {:halt, advance_actions(socket)}
+
         _message, socket ->
           {:cont, socket}
       end)
 
     {:cont, socket}
+  end
+
+  def on_mount(options, _params, _session, socket) when is_list(options) do
+    render_assign = Keyword.get(options, :assign, @default_render_assign)
+    on_mount({:default, render_assign}, %{}, %{}, socket)
   end
 
   @doc """
@@ -65,77 +84,60 @@ defmodule LushView.LushActions do
   Configure `:lush_action_targets` in the LiveView assigns as a map from
   permitted element IDs to `%{position: [x, y], velocity: [x, y]}`. The
   configured vector is canonical; client velocity is only intent. The handler
-  stores the accepted state and owner in server assigns. A LiveView can replace
+  stores the accepted state and owner in library-private socket state. A LiveView can replace
   this behavior by implementing `handle_lush_action/2`.
   """
   def default_handle_lush_action(
-        %{id: id, action: :linear, target: target},
+        %{id: id, action: :linear, target: target} = request,
         socket
       ) do
-    targets = Map.get(socket.assigns, :lush_action_targets, %{})
+    config = action_target_config(socket, target)
 
-    case Map.get(targets, target) do
-      %{position: position, velocity: velocity} ->
-        with {:ok, position} <- validate_vector(position),
-             {:ok, velocity} <- validate_vector(velocity) do
-          timestamp = System.monotonic_time(:millisecond)
-
-          action_state = %{
-            id: id,
-            action: :linear,
-            target: target,
-            position: position,
-            velocity: velocity,
-            timestamp: timestamp
-          }
-
-          states =
-            Map.put(Map.get(socket.assigns, :lush_action_states, %{}), target, action_state)
-
-          owners = Map.put(Map.get(socket.assigns, :lush_action_owners, %{}), target, id)
-
-          socket =
-            socket
-            |> assign(:lush_action_states, states)
-            |> assign(:lush_action_owners, owners)
-
-          {:accept,
-           %{target: target, position: position, velocity: velocity, timestamp: timestamp},
-           socket}
-        else
-          _invalid_config -> {:reject, "invalid_target_config", socket}
-        end
-
-      _unconfigured_target ->
-        {:reject, "target_unavailable", socket}
+    with true <- is_map(config) and map_size(config) > 0,
+         {:ok, velocity} <- configured_velocity(request, config),
+         timestamp = action_timestamp(socket, target),
+         {:ok, origin} <- configured_origin(socket, request, target, config, timestamp) do
+      course = configured_action_course(id, timestamp, origin, velocity, config)
+      sample = if course, do: ActionCourse.sample(course, timestamp), else: %{position: origin, velocity: velocity}
+      position = clamp_config_position(sample.position, Map.get(config, :bounds))
+      state = %{
+        id: id,
+        action: :linear,
+        target: target,
+        position: position,
+        velocity: sample.velocity,
+        timestamp: timestamp,
+        bounds: Map.get(config, :bounds),
+        course: course,
+        tick_interval_ms: action_tick_interval(config)
+      }
+      socket = put_active_action(socket, target, state)
+      course_json = if course, do: ActionCourse.to_json_map(course)
+      reply = %{target: target, position: position, velocity: sample.velocity, timestamp: timestamp}
+      reply = if course_json, do: Map.put(reply, :course, course_json), else: reply
+      {:accept, reply, socket}
+    else
+      false -> {:reject, "target_unavailable", socket}
+      _invalid_target_config -> {:reject, "invalid_target_config", socket}
     end
   end
 
-  def default_handle_lush_action(%{id: id, action: :stop, target: target}, socket) do
-    states = Map.get(socket.assigns, :lush_action_states, %{})
+  def default_handle_lush_action(%{id: id, action: :stop, target: target} = request, socket) do
+    states = runtime_get(socket, :states, %{})
 
     case Map.get(states, target) do
-      %{position: position} = previous_state ->
+      %{position: _position} = previous_state ->
         timestamp = System.monotonic_time(:millisecond)
-
-        action_state = %{
-          previous_state
-          | id: id,
-            action: :stop,
-            velocity: [0, 0],
-            timestamp: timestamp
-        }
-
-        owners = Map.delete(Map.get(socket.assigns, :lush_action_owners, %{}), target)
+        sampled = sample_action_state(previous_state, timestamp)
+        requested_position = Map.get(request, :requested_position)
+        position = clamp_config_position(requested_position || sampled.position, Map.get(previous_state, :bounds))
+        action_state = Map.merge(previous_state, %{id: id, action: :stop, position: position, velocity: [0.0, 0.0], timestamp: timestamp, course: nil})
         states = Map.put(states, target, action_state)
-
-        socket =
-          socket
-          |> assign(:lush_action_states, states)
-          |> assign(:lush_action_owners, owners)
-
-        {:accept, %{target: target, position: position, velocity: [0, 0], timestamp: timestamp},
-         socket}
+        owners = Map.delete(runtime_get(socket, :owners, %{}), target)
+        positions = Map.put(runtime_get(socket, :positions, %{}), target, position)
+        socket = update_runtime(socket, %{states: states, owners: owners, positions: positions})
+        socket = put_render_sample(socket, target, position, [0.0, 0.0], timestamp, id, nil, :idle)
+        {:accept, %{target: target, position: position, velocity: [0.0, 0.0], timestamp: timestamp}, socket}
 
       _no_active_action ->
         {:reject, "action_not_active", socket}
@@ -144,6 +146,15 @@ defmodule LushView.LushActions do
 
   def default_handle_lush_action(_request, socket),
     do: {:reject, "unsupported_action", socket}
+
+  @doc "Returns the server position for a target, including private library state."
+  def position(socket, target) when is_binary(target) do
+    config = action_target_config(socket, target)
+    fallback = private_position(socket, target) || Map.get(config, :position)
+    current_server_position(socket, target, config, fallback)
+  end
+
+  def position(_socket, _target), do: nil
 
   defp handle_action(params, socket) do
     request_id = if is_map(params), do: params["id"], else: nil
@@ -171,8 +182,8 @@ defmodule LushView.LushActions do
 
     case result do
       {:accept, reply_fields, %Phoenix.LiveView.Socket{} = socket} when is_map(reply_fields) ->
-        reports = Map.get(socket.assigns, :lush_position_reports, %{})
-        socket = assign(socket, :lush_position_reports, Map.delete(reports, request.target))
+        reports = runtime_get(socket, :reports, %{})
+        socket = update_runtime(socket, %{reports: Map.delete(reports, request.target)})
 
         {reply_fields, socket} =
           reconcile_accepted_action(request, reply_fields, socket, socket_before_action)
@@ -242,7 +253,7 @@ defmodule LushView.LushActions do
           request.bounds
         )
 
-      reports = Map.get(socket.assigns, :lush_position_reports, %{})
+      reports = runtime_get(socket, :reports, %{})
 
       report = %{
         id: request.id,
@@ -251,7 +262,7 @@ defmodule LushView.LushActions do
         bounds: request.bounds
       }
 
-      socket = assign(socket, :lush_position_reports, Map.put(reports, request.target, report))
+      socket = update_runtime(socket, %{reports: Map.put(reports, request.target, report)})
 
       {reply_fields |> Map.put(:position, current_position) |> Map.put(:velocity, next_velocity),
        socket}
@@ -262,7 +273,7 @@ defmodule LushView.LushActions do
     do: {reply_fields, socket}
 
   defp refresh_position_target(%{"id" => id, "target" => target} = params, socket) do
-    reports = Map.get(socket.assigns, :lush_position_reports, %{})
+    reports = runtime_get(socket, :reports, %{})
 
     with %{id: ^id, timestamp: previous} = report <- Map.get(reports, target),
          {:ok, [_x, _y] = position} <-
@@ -303,16 +314,14 @@ defmodule LushView.LushActions do
         )
 
       socket =
-        assign(
-          socket,
-          :lush_position_reports,
-          Map.put(reports, target, %{
+        update_runtime(socket, %{
+          reports: Map.put(reports, target, %{
             report
             | velocity: velocity,
               timestamp: timestamp,
               bounds: bounds
           })
-        )
+        })
 
       {:ok,
        %{
@@ -368,12 +377,12 @@ defmodule LushView.LushActions do
       LushView.Reconciliation.constrain_velocity(target_position, next_velocity, bounds)
 
     previous_velocity =
-      case Map.get(socket_before_action.assigns, :lush_action_states, %{}) do
+      case runtime_get(socket_before_action, :states, %{}) do
         %{^target => %{velocity: velocity}} -> vector(velocity)
         _missing -> vector(Map.get(socket_before_action.assigns, :velocity_px_per_second, [0, 0]))
       end
 
-    speeds = Map.get(socket.assigns, :lush_normal_movement_speeds, %{})
+    speeds = runtime_get(socket, :speeds, %{})
     prior_speed = vector_magnitude(previous_velocity)
     remembered_speed = Map.get(speeds, target)
 
@@ -388,9 +397,9 @@ defmodule LushView.LushActions do
         _ -> 0
       end
 
-    socket = assign(socket, :lush_normal_movement_speeds, Map.put(speeds, target, speed))
-    socket = put_position_assigns(socket, target, target_config, current_position)
-    action_states = Map.get(socket.assigns, :lush_action_states, %{})
+    socket = update_runtime(socket, %{speeds: Map.put(speeds, target, speed)})
+    socket = put_runtime_position(socket, target, target_config, current_position)
+    action_states = runtime_get(socket, :states, %{})
 
     action_states =
       case Map.get(action_states, target) do
@@ -401,13 +410,13 @@ defmodule LushView.LushActions do
           action_states
       end
 
-    socket = assign(socket, :lush_action_states, action_states)
-    pursuits = Map.get(socket.assigns, :lush_position_pursuits, %{})
+    socket = update_runtime(socket, %{states: action_states})
+    pursuits = runtime_get(socket, :pursuits, %{})
 
     if speed <= 0 or
          (current_position == target_position and vector_magnitude(next_velocity) == 0) do
       pursuits = Map.delete(pursuits, target)
-      {assign(socket, :lush_position_pursuits, pursuits), current_position}
+      {update_runtime(socket, %{pursuits: pursuits}), current_position}
     else
       pursuit = %{
         position: current_position,
@@ -416,23 +425,18 @@ defmodule LushView.LushActions do
         bounds: bounds,
         speed: speed,
         updated_at: System.monotonic_time(:millisecond),
-        position_assigns: position_assign_keys(target_config, socket.assigns),
-        timestamp_assign:
-          Map.get(
-            target_config,
-            :timestamp_assign,
-            if(Map.has_key?(socket.assigns, :sampled_at), do: :sampled_at)
-          )
+        position_assigns: position_assign_keys(target_config),
+        timestamp_assign: Map.get(target_config, :timestamp_assign)
       }
 
-      socket = assign(socket, :lush_position_pursuits, Map.put(pursuits, target, pursuit))
+      socket = update_runtime(socket, %{pursuits: Map.put(pursuits, target, pursuit)})
 
       socket =
-        if socket.assigns.lush_position_pursuit_scheduled? do
+        if runtime_get(socket, :pursuit_scheduled?, false) do
           socket
         else
           Process.send_after(self(), :lush_position_pursuit_tick, @pursuit_tick_ms)
-          assign(socket, :lush_position_pursuit_scheduled?, true)
+          update_runtime(socket, %{pursuit_scheduled?: true})
         end
 
       {socket, current_position}
@@ -440,63 +444,344 @@ defmodule LushView.LushActions do
   end
 
   defp current_server_position(socket, target, target_config, fallback) do
-    case position_assign_keys(target_config, socket.assigns) do
+    case position_assign_keys(target_config) do
       [x_key, y_key] ->
         case {Map.get(socket.assigns, x_key), Map.get(socket.assigns, y_key)} do
           {x, y} when is_number(x) and is_number(y) -> [x, y]
-          _invalid_assigns -> action_state_position(socket, target, fallback)
+          _invalid_assigns -> private_position(socket, target) || action_state_position(socket, target, fallback)
         end
 
-      _without_assigns ->
-        action_state_position(socket, target, Map.get(target_config, :position, fallback))
+      _without_mapping ->
+        private_position(socket, target) ||
+          action_state_position(socket, target, Map.get(target_config, :position, fallback))
     end
   end
 
   defp action_state_position(socket, target, fallback) do
-    case Map.get(Map.get(socket.assigns, :lush_action_states, %{}), target) do
+    case Map.get(runtime_get(socket, :states, %{}), target) do
       %{position: [x, y]} when is_number(x) and is_number(y) -> [x, y]
       _missing_position -> fallback
     end
   end
 
-  defp position_assign_keys(target_config, assigns) do
-    keys =
-      Map.get(target_config, :position_assigns) ||
-        if(Map.has_key?(assigns, :x) and Map.has_key?(assigns, :y), do: [:x, :y])
-
-    case keys do
-      [x_key, y_key] when is_atom(x_key) and is_atom(y_key) -> keys
-      _invalid_mapping -> nil
+  defp position_assign_keys(target_config) do
+    case Map.get(target_config, :position_assigns) do
+      [x_key, y_key] when is_atom(x_key) and is_atom(y_key) -> [x_key, y_key]
+      _without_mapping -> nil
     end
   end
 
-  defp put_position_assigns(socket, target, target_config, [x, y] = position) do
-    keys =
-      Map.get(target_config, :position_assigns) ||
-        if(Map.has_key?(socket.assigns, :x) and Map.has_key?(socket.assigns, :y),
-          do: [:x, :y]
-        )
-
+  defp put_runtime_position(socket, target, target_config, [x, y] = position) do
     socket =
-      case keys do
+      case position_assign_keys(target_config) do
         [x_key, y_key] when is_atom(x_key) and is_atom(y_key) ->
           socket
           |> assign(x_key, x)
           |> assign(y_key, y)
 
-        _invalid_mapping ->
-          socket
+        _without_mapping ->
+          put_private_position(socket, target, position)
       end
 
-    action_states = Map.get(socket.assigns, :lush_action_states, %{})
+    action_states = runtime_get(socket, :states, %{})
 
     case Map.get(action_states, target) do
       %{position: _previous_position} = action_state ->
         action_states = Map.put(action_states, target, Map.put(action_state, :position, position))
-        assign(socket, :lush_action_states, action_states)
+        socket = update_runtime(socket, %{states: action_states})
+        state = Map.fetch!(action_states, target)
+        put_render_sample(socket, target, position, state.velocity, state.timestamp, state.id,
+          Map.get(state, :course), if(state.velocity == [0, 0], do: :idle, else: :moving))
 
       _missing_state ->
         socket
+    end
+  end
+
+  defp private_position(socket, target) do
+    case Map.get(runtime_get(socket, :positions, %{}), target) do
+      [x, y] when is_number(x) and is_number(y) -> [x, y]
+      _missing_position -> nil
+    end
+  end
+
+  defp put_private_position(socket, target, position) do
+    positions = Map.put(runtime_get(socket, :positions, %{}), target, position)
+    update_runtime(socket, %{positions: positions})
+  end
+
+  defp runtime(socket), do: Map.get(socket.private, @runtime_key, %{})
+
+  defp initialize_render_state(socket, render_assign) do
+    targets =
+      Map.get(
+        socket.assigns,
+        :action_targets,
+        Map.get(socket.assigns, :lush_action_targets, %{})
+      )
+
+    now = System.monotonic_time(:millisecond)
+
+    {positions, render} =
+      Enum.reduce(targets, {%{}, %{}}, fn {target, config}, {positions, render} ->
+        case Map.get(config, :position) do
+          [x, y] = position when is_number(x) and is_number(y) ->
+            velocity = valid_vector_or(Map.get(config, :velocity), [0.0, 0.0])
+            sample = render_sample(position, velocity, now, nil, nil, :idle, 0)
+            {Map.put(positions, target, position), Map.put(render, target, sample)}
+
+          _missing_position ->
+            {positions, render}
+        end
+      end)
+
+    socket = update_runtime(socket, %{positions: Map.merge(positions, runtime_get(socket, :positions, %{}))})
+    current = Map.get(socket.assigns, render_assign, %{})
+    assign(socket, render_assign, Map.merge(render, current))
+  end
+
+  defp render_sample(position, velocity, timestamp, action_id, course, phase, updates) do
+    %{
+      position: position,
+      velocity: %{x: Enum.at(velocity, 0), y: Enum.at(velocity, 1)},
+      sampled_at: timestamp,
+      action_id: action_id,
+      action_course: if(course, do: ActionCourse.to_json_map(course)),
+      phase: phase,
+      updates: updates
+    }
+  end
+
+  defp valid_vector_or(value, fallback) do
+    case validate_vector(value) do
+      {:ok, vector} -> vector
+      _invalid_vector -> fallback
+    end
+  end
+
+  defp put_render_sample(socket, target, position, velocity, timestamp, action_id, course, phase) do
+    render_assign = runtime_get(socket, :render_assign, @default_render_assign)
+    current = Map.get(Map.get(socket.assigns, render_assign, %{}), target, %{})
+    updates = Map.get(current, :updates, 0) + 1
+    render = Map.put(Map.get(socket.assigns, render_assign, %{}), target,
+      render_sample(position, velocity, timestamp, action_id, course, phase, updates))
+
+    assign(socket, render_assign, render)
+  end
+
+  defp runtime_get(socket, key, default),
+    do: Map.get(runtime(socket), key, default)
+
+  defp update_runtime(socket, values) do
+    runtime = Map.merge(runtime(socket), values)
+    %{socket | private: Map.put(socket.private, @runtime_key, runtime)}
+  end
+
+  defp configured_velocity(request, config) do
+    speed = Map.get(config, :speed_px_per_second, Map.get(config, :base_speed))
+
+    case {Map.get(request, :requested_velocity), speed} do
+      {[x, y], speed} when is_number(x) and is_number(y) and is_number(speed) and speed > 0 ->
+        magnitude = :math.sqrt(x * x + y * y)
+        if magnitude > 0, do: {:ok, [x / magnitude * speed, y / magnitude * speed]}, else: {:error, :zero_velocity}
+
+      {_requested, _speed} ->
+        case Map.get(config, :velocity) do
+          velocity -> validate_vector(velocity)
+        end
+    end
+  end
+
+  defp configured_origin(socket, request, target, config, now) do
+    previous = Map.get(runtime_get(socket, :states, %{}), target)
+
+    origin =
+      Map.get(request, :requested_position) ||
+        if(previous, do: sample_action_state(previous, now).position) ||
+          private_position(socket, target) || Map.get(config, :position)
+
+    with {:ok, origin} <- validate_vector(origin) do
+      {:ok, clamp_config_position(origin, Map.get(config, :bounds))}
+    end
+  end
+
+  defp action_timestamp(socket, target) do
+    now = System.monotonic_time(:millisecond)
+
+    case Map.get(runtime_get(socket, :states, %{}), target) do
+      %{timestamp: previous} when is_number(previous) -> max(now, previous + 1)
+      _no_previous_action -> now
+    end
+  end
+
+  defp configured_action_course(id, timestamp, origin, velocity, config) do
+    case Map.get(config, :action_course) do
+      nil -> nil
+      specification -> build_configured_action_course(id, timestamp, origin, velocity, config, specification)
+    end
+  end
+
+  defp build_configured_action_course(id, timestamp, origin, velocity, config, specification) do
+    axis = course_axis(Map.get(specification, :axis, :x))
+    bounds = Map.get(config, :bounds)
+    [minimum, maximum] = Enum.at(bounds, axis)
+    direction = Enum.at(velocity, axis)
+    first_endpoint = if direction >= 0, do: maximum, else: minimum
+    second_endpoint = if direction >= 0, do: minimum, else: maximum
+    speed = Map.get(config, :base_speed, Map.get(config, :speed_px_per_second))
+    pause_ms = Map.get(specification, :pause_ms, 0)
+    first = List.replace_at(origin, axis, first_endpoint)
+    second = List.replace_at(origin, axis, second_endpoint)
+
+    pause = if pause_ms > 0, do: [%{pause_ms: pause_ms}], else: []
+
+    actions =
+      [
+        %{to: first, duration_ms: leg_duration(origin, first, speed)}
+      ] ++ pause ++
+        [
+          %{to: second, duration_ms: leg_duration(first, second, speed)}
+        ] ++ pause ++
+        [%{to: origin, duration_ms: leg_duration(second, origin, speed)}]
+
+    ActionCourse.new!(id: id, started_at: timestamp, origin: origin, actions: actions, repeat: true)
+  end
+
+  defp course_axis(:x), do: 0
+  defp course_axis(:y), do: 1
+  defp course_axis(axis) when axis in [0, 1], do: axis
+
+  defp leg_duration([from_x, from_y], [to_x, to_y], speed) do
+    distance = :math.sqrt((to_x - from_x) * (to_x - from_x) + (to_y - from_y) * (to_y - from_y))
+    max(round(distance * 1_000 / speed), 1)
+  end
+
+  defp clamp_config_position(position, nil), do: position
+  defp clamp_config_position(position, bounds), do: LushView.Reconciliation.clamp_position(position, bounds)
+
+  defp put_active_action(socket, target, action_state) do
+    states = Map.put(runtime_get(socket, :states, %{}), target, action_state)
+    owners = Map.put(runtime_get(socket, :owners, %{}), target, action_state.id)
+    positions = Map.put(runtime_get(socket, :positions, %{}), target, action_state.position)
+    socket = update_runtime(socket, %{states: states, owners: owners, positions: positions})
+    socket = put_render_sample(socket, target, action_state.position, action_state.velocity, action_state.timestamp,
+      action_state.id, action_state.course, :moving)
+
+    if action_state.velocity == [0, 0] and is_nil(action_state.course) do
+      socket
+    else
+      schedule_action_tick(socket, action_state.tick_interval_ms)
+    end
+  end
+
+  defp action_tick_interval(config) do
+    case Map.get(config, :tick_interval_ms, @default_action_tick_interval_ms) do
+      milliseconds when is_integer(milliseconds) and milliseconds > 0 -> milliseconds
+      _invalid_interval -> @default_action_tick_interval_ms
+    end
+  end
+
+  defp schedule_action_tick(socket, interval_ms) do
+    current_interval = runtime_get(socket, :action_tick_interval_ms, nil)
+
+    if is_nil(current_interval) or interval_ms < current_interval do
+      if timer = runtime_get(socket, :action_tick_timer, nil), do: Process.cancel_timer(timer)
+      timer = Process.send_after(self(), :lush_action_tick, interval_ms)
+      update_runtime(socket, %{
+        action_tick_scheduled?: true,
+        action_tick_interval_ms: interval_ms,
+        action_tick_timer: timer
+      })
+    else
+      socket
+    end
+  end
+
+  defp sample_action_state(state, now) do
+    case Map.get(state, :course) do
+      nil -> sample_linear_state(state, now)
+      course -> ActionCourse.sample(course, now)
+    end
+  end
+
+  defp sample_linear_state(state, now) do
+    elapsed = max(now - state.timestamp, 0)
+    bounds = Map.get(state, :bounds) || [[-1.0e308, 1.0e308], [-1.0e308, 1.0e308]]
+
+    {position, velocity} =
+      Enum.zip([state.position, state.velocity, bounds])
+      |> Enum.map(fn {coordinate, speed, [minimum, maximum]} ->
+        MotionVector.advance_bounded_px(coordinate, speed, elapsed, minimum, maximum)
+      end)
+      |> Enum.unzip()
+
+    %{position: position, velocity: velocity, completed?: false}
+  end
+
+  @doc false
+  def advance_actions(socket, now \\ System.monotonic_time(:millisecond), schedule? \\ true) do
+    pursuits = runtime_get(socket, :pursuits, %{})
+    {states, owners, positions, socket} =
+      Enum.reduce(runtime_get(socket, :states, %{}), {%{}, runtime_get(socket, :owners, %{}), runtime_get(socket, :positions, %{}), socket},
+        fn {target, state}, {states, owners, positions, socket} ->
+          if Map.get(state, :action) == :linear do
+            case Map.get(pursuits, target) do
+              nil ->
+                sample = sample_action_state(state, now)
+                state = Map.merge(state, %{position: sample.position, velocity: sample.velocity, timestamp: now})
+                positions = Map.put(positions, target, sample.position)
+                socket = put_render_sample(socket, target, sample.position, sample.velocity, now,
+                  state.id, Map.get(state, :course), :moving)
+                socket = put_timestamp_assign(socket, state, now)
+                {Map.put(states, target, state), owners, positions, socket}
+
+              pursuit ->
+                position = Map.get(positions, target, state.position)
+                socket = put_render_sample(socket, target, position, state.velocity, state.timestamp,
+                  state.id, Map.get(state, :course), :moving)
+                socket = put_timestamp_assign(socket, pursuit, state.timestamp)
+                {Map.put(states, target, state), owners, positions, socket}
+            end
+          else
+            {Map.put(states, target, state), owners, positions, socket}
+          end
+        end)
+
+    socket = update_runtime(socket, %{
+      states: states,
+      owners: owners,
+      positions: positions,
+      action_tick_scheduled?: false,
+      action_tick_interval_ms: nil,
+      action_tick_timer: nil
+    })
+
+    interval =
+      states
+      |> Enum.filter(fn {target, state} ->
+        Map.get(state, :action) == :linear and
+          (Map.get(state, :velocity) != [0, 0] or not is_nil(Map.get(state, :course)) or
+             Map.has_key?(pursuits, target))
+      end)
+      |> then(fn active_states ->
+        case active_states do
+          [] -> nil
+          _ ->
+            active_states
+            |> Enum.map(fn {_target, state} ->
+              Map.get(state, :tick_interval_ms, @default_action_tick_interval_ms)
+            end)
+            |> Enum.min()
+        end
+      end)
+
+    if schedule? and interval, do: schedule_action_tick(socket, interval), else: socket
+  end
+
+  defp put_timestamp_assign(socket, source, timestamp) do
+    case Map.get(source, :timestamp_assign) do
+      key when is_atom(key) and not is_nil(key) -> assign(socket, key, timestamp)
+      _without_timestamp_assign -> socket
     end
   end
 
@@ -506,12 +791,14 @@ defmodule LushView.LushActions do
         now \\ System.monotonic_time(:millisecond),
         schedule? \\ true
       ) do
-    pursuits = Map.get(socket.assigns, :lush_position_pursuits, %{})
-    action_states = Map.get(socket.assigns, :lush_action_states, %{})
+    pursuits = runtime_get(socket, :pursuits, %{})
+    action_states = runtime_get(socket, :states, %{})
+    positions = runtime_get(socket, :positions, %{})
 
-    {socket, pursuits, action_states} =
-      Enum.reduce(pursuits, {socket, %{}, action_states}, fn {target, pursuit},
-                                                             {socket, pending, states} ->
+    {socket, pursuits, action_states, positions} =
+      Enum.reduce(pursuits, {socket, %{}, action_states, positions}, fn {target, pursuit},
+                                                                        {socket, pending, states,
+                                                                         positions} ->
         elapsed_ms = max(now - pursuit.updated_at, 0)
 
         target_velocity = Map.get(pursuit, :target_velocity, [0, 0])
@@ -536,13 +823,13 @@ defmodule LushView.LushActions do
           )
           |> LushView.Reconciliation.clamp_position(Map.get(pursuit, :bounds))
 
-        socket =
+        {socket, positions} =
           case {pursuit.position_assigns, position} do
             {[_x_key, _y_key] = [x_key, y_key], [x, y]} ->
-              socket |> assign(x_key, x) |> assign(y_key, y)
+              {socket |> assign(x_key, x) |> assign(y_key, y), positions}
 
-            _without_assigns ->
-              socket
+            {_without_mapping, [x, y]} ->
+              {socket, Map.put(positions, target, [x, y])}
           end
 
         socket =
@@ -567,7 +854,7 @@ defmodule LushView.LushActions do
           end
 
         if position == projected_target and vector_magnitude(target_velocity) == 0 do
-          {socket, pending, states}
+          {socket, pending, states, positions}
         else
           next_pursuit =
             pursuit
@@ -576,19 +863,20 @@ defmodule LushView.LushActions do
             |> Map.put(:target_velocity, target_velocity)
             |> Map.put(:updated_at, now)
 
-          {socket, Map.put(pending, target, next_pursuit), states}
+          {socket, Map.put(pending, target, next_pursuit), states, positions}
         end
       end)
 
-    socket =
-      socket
-      |> assign(:lush_action_states, action_states)
-      |> assign(:lush_position_pursuits, pursuits)
-      |> assign(:lush_position_pursuit_scheduled?, false)
+    socket = update_runtime(socket, %{
+      states: action_states,
+      pursuits: pursuits,
+      positions: positions,
+      pursuit_scheduled?: false
+    })
 
     if schedule? and map_size(pursuits) > 0 do
       Process.send_after(self(), :lush_position_pursuit_tick, @pursuit_tick_ms)
-      assign(socket, :lush_position_pursuit_scheduled?, true)
+      update_runtime(socket, %{pursuit_scheduled?: true})
     else
       socket
     end

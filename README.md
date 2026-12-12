@@ -67,6 +67,48 @@ server-minus-client clock offset from a ping midpoint, and
 bounded-time vector extrapolation helper. The existing DOM adapter continues
 to use this same movement API for attribute rendering.
 
+## Declarative server action targets
+
+`LushActions` can run a target from its `:action_targets` config without a
+custom `handle_lush_action/2` callback. A target with
+`speed_px_per_second` treats the client vector as a direction and applies the
+configured server speed. `bounds` clamps its private server position. For
+client-responsive targets, also set a positive `base_speed` and reconciliation
+mode. The library keeps runtime state private and provides the current position
+through `LushActions.position(socket, target)`.
+
+The hook publishes per-target render samples in the `:lush` assign by
+default. A LiveView can choose another assign name by passing an option to the
+hook, for example `on_mount({LushActions, [assign: :scene]})`; the target
+samples are then available in `@scene["movement-circle"]`.
+
+```elixir
+action_targets = %{
+  "movement-circle" => %{
+    position: [150, 150],
+    velocity: [0, 0],
+    speed_px_per_second: 180,
+    base_speed: 180,
+    bounds: [[40, 360], [40, 260]],
+    reconciliation: %{mode: :client_responsive}
+  },
+  "patrol-circle" => %{
+    position: [150, 150],
+    velocity: [0, 0],
+    base_speed: 180,
+    bounds: [[40, 360], [150, 150]],
+    action_course: %{axis: :x, pause_ms: 350}
+  }
+}
+```
+
+An `action_course` target builds a repeating course when it receives a linear
+action. `axis` selects `:x` or `:y`; its configured bounds provide the two
+turning points, `base_speed` sets leg speed, and `pause_ms` sets each endpoint
+pause. Samples in the render assign are keyed by target ID and contain
+`position`, `velocity`, `sampled_at`, `action_id`, `action_course`, `phase`, and
+`updates`.
+
 ## Keyboard vectors
 
 `createLushKeyboardVectorsHook()` adds held-key directional input to a LiveView
