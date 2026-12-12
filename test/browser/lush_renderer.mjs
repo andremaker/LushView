@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import {mock} from "node:test"
 import {readFile} from "node:fs/promises"
 import {
   extrapolateVectorPx,
@@ -593,6 +594,85 @@ const animation = {
   assert.equal(arrivalBased.getAttribute("cx"), "10", "another root keeps its own arrival-time estimate")
   setServerClockOffset(null, scope)
 }
+
+// At handoff the local preview leads the server by 250 ms, or 45 px.
+for (const [windowMs, expectedX] of [[500, 213], [250, 213], [200, 168], [0, 168]]) {
+  const test = harness()
+  const attrs = {
+    ...animation, cx: "150", cy: "150", "lush-buffer": "0",
+    "lush-reconcile": "cx cy", "lush-reconcile-mode": "client-responsive",
+    "lush-base-speed": "180", "lush-reconcile-snap-window-ms": String(windowMs),
+  }
+  const element = test.element(attrs)
+  const course = {
+    id: "cycle", raw: "cycle", attributes: ["cx", "cy"], origin: [150, 150],
+    startedAt: 1250, durationMs: 2350, repeat: true,
+    actions: [
+      {from: [150, 150], to: [330, 150], durationMs: 1000, rampMs: 0},
+      {at: [330, 150], pauseMs: 350},
+      {from: [330, 150], to: [150, 150], durationMs: 1000, rampMs: 0},
+    ],
+  }
+  const clock = mock.method(performance, "now", () => 1350)
+  try {
+    assert.ok(previewLinearAction(element, course.id, [180, 0], 1000))
+    test.frame(1350)
+    assert.equal(Number(element.getAttribute("cx")), 213)
+    const patch = test.element({
+      ...attrs, "data-lush-action-id": course.id, "data-lush-action-course": course.raw,
+      "data-lush-timestamp": "1250", "data-velocity-x-px-per-second": "180",
+      "data-velocity-y-px-per-second": "0",
+    })
+    preserveAnimationAttributes(element, patch, 1350)
+    registerActionCourse(element, course, 0)
+    test.frame(1350)
+    assert.equal(Number(element.getAttribute("cx")), expectedX, `handoff with ${windowMs} ms window`)
+    assert.equal(logicalMotion(element, 1350).position[0], expectedX)
+    clock.mock.mockImplementation(() => 2450)
+    registerActionCourse(element, course, 0)
+    test.frame(2450)
+    assert.equal(Number(element.getAttribute("cx")), expectedX === 213 ? 312 : 330)
+  } finally {
+    clock.mock.restore()
+    registerActionCourse(element, null)
+  }
+}
+
+function renderHeldPreview(inputBaseSpeed, windowMs = 200, serverX = 134) {
+  const test = harness()
+  const options = {
+    "lush-interpolate": "cx cy",
+    "lush-extrapolate": "cx cy",
+    "lush-extrapolate-with": "data-vx data-vy",
+    "lush-reconcile": "cx cy",
+    "lush-reconcile-mode": "client-responsive",
+    "lush-reconcile-snap-window-ms": String(windowMs),
+    "lush-reconcile-preview-limit": "1000",
+    "lush-buffer": "0",
+    "lush-max-extrapolation": "1000",
+    "data-vx": "100",
+    "data-vy": "0",
+  }
+  const target = test.element({cx: "150", cy: "150", ...options})
+  preserveAnimationAttributes(target, test.element({
+    cx: "150", cy: "150", ...options, "data-lush-timestamp": "1000",
+  }), 10_000)
+  test.frame(10_000)
+  assert.equal(previewLinearAction(target, "held-input", [180, 0], 10_000, inputBaseSpeed), true)
+  test.frame(10_000)
+  preserveAnimationAttributes(target, test.element({
+    cx: String(serverX), cy: "150", ...options, "data-lush-timestamp": "1050",
+  }), 10_050)
+  test.frame(10_050)
+  return Number(target.getAttribute("cx"))
+}
+
+assert.equal(renderHeldPreview(180, 0, 154), 154,
+  "a zero window snaps even a 5 px gap while the key is still held")
+assert.equal(renderHeldPreview(180), 159,
+  "held keyboard input uses its configured base speed for the snap window before acknowledgement")
+assert.equal(renderHeldPreview(undefined), 134,
+  "without keyboard base speed the lower sampled speed determines the snap threshold")
 
 for (const fixture of actionCourseFixtures) {
   const test = harness()

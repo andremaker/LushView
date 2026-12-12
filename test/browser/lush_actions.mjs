@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import {mock} from "node:test"
 import {createLushActionsHook} from "../../priv/static/assets/js/lush_actions.js"
 
 function element(id, attributes = {}, parentElement = null) {
@@ -184,6 +185,7 @@ assert.equal(root.listeners.size, 0)
     previewLinearAction() { return false },
     resolveLinearActionPreview() {},
   })
+  const clock = mock.method(performance, "now", () => 1000)
   actionCourseLifecycle.mounted.call(actionCourseHook)
   assert.equal(actionCourseEvents[0]?.name, "lush:clock_ping", "course-only mounts synchronize the server clock")
   assert.ok(frameCallback, "initial mount registers the course before any LiveView update")
@@ -200,6 +202,47 @@ assert.equal(root.listeners.size, 0)
   assert.ok(Math.abs(Number(actionCourseTarget.getAttribute("cx")) - 50) < 0.1,
     "course retains coordinate ownership through ordinary patches")
   actionCourseLifecycle.destroyed.call(actionCourseHook)
+  clock.mock.restore()
+}
+
+{
+  // LiveView locks the source of a push until its reply arrives.
+  const scene = rootWith(element("control"), element("ball"))
+  const controller = element("controller")
+  controller.remove = mock.fn()
+  scene.insertAdjacentElement = (where, node) => {
+    assert.equal(where, "afterend")
+    node.parentElement = scene.parentElement
+  }
+  const pushes = []
+  const view = {
+    pushHookEvent(source, _target, event) {
+      return new Promise(resolve => pushes.push({source, event, resolve}))
+    },
+  }
+  const originalPush = () => assert.fail("the scene would be locked")
+  const instance = {el: scene, __view: () => view, pushEvent: originalPush}
+  const previousDocument = globalThis.document
+  globalThis.document = {createElement: () => controller}
+  try {
+    lifecycle.mounted.call(instance)
+    const start = instance.pushEvent("lush:action", {action: "linear"})
+    const stop = instance.pushEvent("lush:action", {action: "stop"})
+    assert.equal(pushes.length, 2, "stop is sent while start awaits a reply")
+    assert.equal(controller.parentElement, scene.owner)
+    for (const push of pushes) {
+      assert.equal(push.source, controller)
+      assert.equal(scene.contains(push.source), false)
+      push.resolve({reply: {accepted: true}})
+    }
+    await Promise.all([start, stop])
+  } finally {
+    lifecycle.destroyed.call(instance)
+    if (previousDocument === undefined) delete globalThis.document
+    else globalThis.document = previousDocument
+  }
+  assert.equal(controller.remove.mock.callCount(), 1)
+  assert.equal(instance.pushEvent, originalPush)
 }
 
 console.log("Lush action delegation, payload, rejection, and cleanup checks passed")

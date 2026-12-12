@@ -175,4 +175,37 @@ defmodule LushView.LushActionsTest do
     assert socket.assigns.lush_action_states["circle"].velocity == [0.0, 0.0]
     assert socket.assigns.lush_position_pursuits == %{}
   end
+
+  test "server pursuit clamps upper bounds and clears outward velocity on both axes" do
+    socket = %Phoenix.LiveView.Socket{
+      assigns: %{
+        __changed__: %{},
+        x: 355.0,
+        y: 250.0,
+        lush_position_pursuits: %{
+          "circle" => %{
+            position: [355.0, 250.0],
+            target: [365.0, 270.0],
+            target_velocity: [100.0, 20.0],
+            bounds: [[40.0, 360.0], [40.0, 260.0]],
+            speed: 100.0,
+            updated_at: 1_000,
+            position_assigns: [:x, :y],
+            timestamp_assign: nil
+          }
+        },
+        lush_action_states: %{
+          "circle" => %{position: [355.0, 250.0], velocity: [100.0, 20.0], timestamp: 1_000}
+        }
+      }
+    }
+
+    socket = LushActions.advance_position_pursuits(socket, 1_500, false)
+
+    assert socket.assigns.x == 360.0
+    assert socket.assigns.y == 260.0
+    assert socket.assigns.lush_action_states["circle"].position == [360.0, 260.0]
+    assert socket.assigns.lush_action_states["circle"].velocity == [0.0, 0.0]
+    assert socket.assigns.lush_position_pursuits == %{}
+  end
 end

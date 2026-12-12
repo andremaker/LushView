@@ -22,7 +22,21 @@ globalThis.CustomEvent = class {
 const rootListeners = new Map()
 const schemeListeners = new Map()
 const scheme = {value: "arrows"}
-const target = {id: "motion-circle"}
+const targetAttributes = new Map([
+  ["lush-extrapolate", "cx cy"],
+  ["lush-extrapolate-with", "data-vx data-vy"],
+  ["lush-bounds", "cx:40:360 cy:150:150"],
+  ["lush-reconcile-mode", "client-responsive"],
+  ["lush-reconcile-snap-window-ms", "500"],
+  ["cx", "40"],
+  ["cy", "150"],
+  ["data-vx", "0"],
+  ["data-vy", "0"],
+])
+const target = {
+  id: "motion-circle",
+  getAttribute(name) { return targetAttributes.get(name) ?? null },
+}
 const root = {
   id: "view-root",
   dataset: {keyTarget: "motion-circle", keySpeed: "180"},
@@ -55,8 +69,8 @@ const hook = {
   },
 }
 const lifecycle = createLushKeyboardVectorsHook({
-  previewLinearAction(element, id, velocity) {
-    previews.push({element, id, velocity})
+  previewLinearAction(element, id, velocity, positionTimestampMs, baseSpeed) {
+    previews.push({element, id, velocity, positionTimestampMs, baseSpeed})
     return true
   },
   resolveLinearActionPreview(element, id, accepted) { resolutions.push({element, id, accepted}) },
@@ -72,11 +86,16 @@ function key(name, code, element = {insideRoot: true}) {
 assert.equal(key("keydown", "ArrowUp"), true)
 assert.deepEqual(events.at(-1).payload.velocity, [0, -180])
 assert.equal(events.at(-1).payload.action, "linear")
+assert.deepEqual(events.at(-1).payload.position, [40, 150], "keyboard requests report the bounded logical position")
+assert.deepEqual(events.at(-1).payload.bounds, [[40, 360], [150, 150]])
 assert.deepEqual(previews.at(-1), {
   element: target,
   id: events.at(-1).payload.id,
   velocity: [0, -180],
+  positionTimestampMs: events.at(-1).payload.position_timestamp_ms,
+  baseSpeed: 180,
 })
+assert.equal(replies.length, 1, "the local preview starts before any server acknowledgement")
 replies.at(-1)({id: events.at(-1).payload.id, accepted: true})
 root.dispatchEvent(new CustomEvent("lush:action:handoff", {detail: {id: events.at(-1).payload.id}}))
 assert.equal(resolutions.at(-1).accepted, true)
@@ -90,6 +109,8 @@ assert.equal(resolutions.at(-1).accepted, false, "a new vector replaces the prev
 key("keyup", "ArrowRight")
 assert.equal(events.at(-1).payload.action, "stop")
 assert.equal("velocity" in events.at(-1).payload, false)
+assert.deepEqual(events.at(-1).payload.position, [40, 150], "stop reports the position at the boundary")
+assert.deepEqual(events.at(-1).payload.bounds, [[40, 360], [150, 150]])
 replies.at(-1)({id: events.at(-1).payload.id, accepted: false})
 assert.equal(resolutions.at(-1).accepted, false, "rejected input rolls its preview back")
 
@@ -140,5 +161,13 @@ documentListeners.get("keydown")({
 assert.equal(noTargetPrevented, false, "a view without a keyboard target must not intercept arrows")
 assert.equal(events.length, eventsBeforeNoTarget, "a view without a keyboard target sends no action")
 lifecycle.destroyed.call(noTargetHook)
+
+const missingSpeedRoot = {...root, dataset: {keyTarget: "motion-circle"}}
+const missingSpeedHook = {el: missingSpeedRoot, pushEvent() { assert.fail("invalid speed must stop hook setup") }}
+assert.throws(
+  () => lifecycle.mounted.call(missingSpeedHook),
+  /positive base speed/,
+  "keyboard movement cannot fall back to an implicit speed",
+)
 
 console.log("Keyboard vectors, local previews, release handling, and missing-target isolation passed")
