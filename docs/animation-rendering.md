@@ -69,25 +69,23 @@ elements visited by the patch path and checks that the source element is
 connected. Reconnects, keyed reorders, nested view ownership, and custom
 renderer behavior require application-specific testing before broad adoption.
 
-The SVG demo is fixed at 400 by 300 CSS pixels with an equal viewBox, so each
-SVG coordinate is one CSS pixel. Narrow windows scroll horizontally instead
-of scaling the coordinate system. The demo server and browser both clamp the
-ball's position to its configured limits while retaining its velocity there.
+Declare `lush-bounds` on an element to constrain its rendered coordinates.
+Client-responsive movement reports those limits to the server so its pursuit
+also stays within the same bounds.
 
 ## Client-responsive mode (opt-in)
 
 `lush-reconcile-mode="client-responsive"` enables a local-prediction handoff for
 an element that declares timestamped positions, velocities, and reconciliation.
-The renderer's default mode is unchanged. The ball demo opts in through
-`BallCanvas`; other elements stay on the ordinary server-sample timeline unless
-they set this attribute.
+The renderer's default mode is unchanged. Elements stay on the ordinary
+server-sample timeline unless they set this attribute.
 
 The mode defaults to a 0 ms presentation buffer, a 350 ms correction duration,
 a 1500 ms local-preview limit, and a 500 ms snap window. Values remain
 configurable on the element:
 
-- `lush-buffer` is milliseconds. The demo sets it to `0` so it follows
-the current course without the ordinary 80 ms display delay.
+- `lush-buffer` is milliseconds. Set it to `0` to follow the current course
+without the ordinary 80 ms display delay.
 - `lush-reconcile-duration` is milliseconds. It controls
 correction when a course ends or changes.
 - `lush-reconcile-preview-limit` is milliseconds. It bounds
@@ -105,8 +103,8 @@ local projection while a request waits for a matching render. Declared
 mode, the default snap distance is the greater of 20 px and the larger of the
 previous or incoming speed multiplied by this window. Speeds use px/s, so the
 result is pixels. `lush-reconcile-snap-threshold` can override that distance in
-pixels. The demo uses a 1500 ms window; at 180 px/s this gives a 270 px default
-threshold.
+pixels. With the default 500 ms window and a base speed of 180 px/s, the default
+threshold is 90 px.
 
 A target's `data-lush-action-id` acknowledges an action request; it does not
 transfer position ownership. The browser keeps a logical position and velocity
