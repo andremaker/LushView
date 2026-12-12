@@ -69,4 +69,78 @@ defmodule LushView.LushActionsTest do
     assert socket.assigns.lush_action_owners == %{}
     assert socket.assigns.lush_action_states["circle"].id == "stop-request"
   end
+
+  test "client position projection uses the measured transit interval" do
+    assert LushView.Reconciliation.project_position([10, 20], [100, -50], 40) == [14.0, 18.0]
+  end
+
+  test "client position projection leaves a stop endpoint unchanged" do
+    assert LushView.Reconciliation.project_position([12, 18], [0, 0], 500) == [12.0, 18.0]
+  end
+
+  test "server pursuit ticks advance mapped assigns at ordinary speed backward and stop at the target" do
+    socket = %Phoenix.LiveView.Socket{
+      assigns: %{
+        __changed__: %{},
+        x: 200.0,
+        y: 0.0,
+        sampled_at: 1_000,
+        lush_position_pursuit_scheduled?: true,
+        lush_position_pursuits: %{
+          "circle" => %{
+            position: [200.0, 0.0],
+            target: [100.0, 0.0],
+            speed: 50.0,
+            updated_at: 1_000,
+            position_assigns: [:x, :y],
+            timestamp_assign: :sampled_at
+          }
+        },
+        lush_action_states: %{
+          "circle" => %{position: [200.0, 0.0], velocity: [0.0, 0.0], timestamp: 1_000}
+        }
+      }
+    }
+
+    socket = LushActions.advance_position_pursuits(socket, 1_500, false)
+    assert socket.assigns.x == 175.0
+    assert socket.assigns.sampled_at == 1_500
+    assert socket.assigns.lush_position_pursuits["circle"].position == [175.0, 0.0]
+
+    socket = LushActions.advance_position_pursuits(socket, 2_000, false)
+    assert socket.assigns.x == 150.0
+    assert socket.assigns.sampled_at == 2_000
+    socket = LushActions.advance_position_pursuits(socket, 3_000, false)
+    assert socket.assigns.x == 100.0
+    assert socket.assigns.lush_position_pursuits == %{}
+  end
+
+  test "pursuit projects a moving target on each server tick" do
+    socket = %Phoenix.LiveView.Socket{
+      assigns: %{
+        __changed__: %{},
+        x: 0.0,
+        y: 0.0,
+        lush_position_pursuits: %{
+          "circle" => %{
+            position: [0.0, 0.0],
+            target: [10.0, 0.0],
+            target_velocity: [10.0, 0.0],
+            speed: 20.0,
+            updated_at: 1_000,
+            position_assigns: [:x, :y],
+            timestamp_assign: nil
+          }
+        }
+      }
+    }
+
+    socket = LushActions.advance_position_pursuits(socket, 1_500, false)
+    assert socket.assigns.x == 10.0
+    assert socket.assigns.lush_position_pursuits["circle"].target == [15.0, 0.0]
+    socket = LushActions.advance_position_pursuits(socket, 2_000, false)
+    assert socket.assigns.x == 20.0
+    assert socket.assigns.lush_position_pursuits["circle"].target == [20.0, 0.0]
+    assert Map.has_key?(socket.assigns.lush_position_pursuits, "circle")
+  end
 end

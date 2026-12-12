@@ -181,11 +181,10 @@ const animation = {
     "data-vx": "0",
     "lush-max-extrapolation": "0",
     "data-lush-timestamp": "2250",
-    "data-lush-action-id": "stop-late",
+    "data-lush-action-id": "start-late",
   }), 11_450)
   test.frame(11_450)
   assert.equal(Number(target.getAttribute("cx")), frozenPosition, "accepted stop snapshot preserves continuity")
-  test.frame(11_550)
   preserveAnimationAttributes(target, test.element({
     id: "responsive-orb",
     cx: "351",
@@ -208,7 +207,21 @@ const animation = {
     "data-lush-action-id": "stop-late",
   }), 11_650)
   test.frame(11_650)
-  assert.equal(target.getAttribute("cx"), "351", "repeated stop samples finish at the original correction deadline")
+  assert.equal(Number(target.getAttribute("cx")), frozenPosition, "stop samples inside tolerance preserve the release position")
+  preserveAnimationAttributes(target, test.element({
+    id: "responsive-orb",
+    ...responsive,
+    cx: "300",
+    cy: "150",
+    "data-vx": "180",
+    "lush-reconcile-snap-threshold": "20",
+    "lush-max-extrapolation": "100",
+    "data-lush-timestamp": "2550",
+  }), 11_750)
+  test.frame(11_750)
+  assert.equal(target.getAttribute("cx"), "300", "an over-threshold sample can correct the held position")
+  test.frame(11_800)
+  assert.equal(target.getAttribute("cx"), "300", "a position correction does not restart motion")
 }
 
 {

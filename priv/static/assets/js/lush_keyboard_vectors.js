@@ -1,5 +1,8 @@
+import {logicalPosition} from "./lush_renderer.js"
+
 const ACTION_EVENT = "lush:action"
 let nextRequestId = 1
+let nextInputIndex = 1
 
 const DEFAULT_KEYS = {
   up: "ArrowUp",
@@ -14,6 +17,8 @@ function ignoredTarget(target) {
 }
 
 function reportedPosition(target) {
+  const logical = logicalPosition(target)
+  if (logical) return logical
   const attributes = (target?.getAttribute?.("lush-extrapolate") || "").trim().split(/\s+/).filter(Boolean)
   if (attributes.length !== 2) return null
   const values = attributes.map(attribute => target.getAttribute(attribute))
@@ -54,6 +59,29 @@ export function createLushKeyboardVectorsHook({
       const pressed = new Set()
       const pendingPreviews = new Map()
       let destroyed = false
+      let latestActionId = null
+      let acceptedAction = null
+      let reportTimer
+
+      const reportPosition = () => {
+        if (destroyed) return
+        const action = acceptedAction
+        const element = targetElement()
+        if (action && reconciliationMode(element) === "client-responsive") {
+          const position = reportedPosition(element)
+          if (position) {
+            this.pushEvent("lush:position_ping", {
+              id: action.id,
+              target,
+              position,
+              velocity: action.velocity,
+              position_timestamp_ms: performance.now(),
+              ...root.__lushPositionTiming?.(),
+            })
+          }
+        }
+        reportTimer = setTimeout(reportPosition, action?.velocity.some(value => value !== 0) ? 100 : 500)
+      }
 
       const targetElement = () => root.id === target
         ? root
@@ -68,16 +96,25 @@ export function createLushKeyboardVectorsHook({
           ? [0, 0]
           : [x / magnitude * speedPxPerSecond, y / magnitude * speedPxPerSecond]
         const id = `lush-key-${Date.now()}-${nextRequestId++}`
+        latestActionId = id
+        acceptedAction = null
         const element = targetElement()
         const position = reportedPosition(element)
+        const positionTimestampMs = performance.now()
+        const positionTiming = root.__lushPositionTiming?.() || {position_age_ms: 0}
         const reconciliationWindowMs = reconciliationWindow(element)
         const reconciliationModeValue = reconciliationMode(element)
         const payload = {
           id,
           action,
           target,
+          input_index: nextInputIndex++,
           ...(action === "linear" ? {velocity: vector} : {}),
-          ...(position ? {position} : {}),
+          ...(position ? {
+            position,
+            position_timestamp_ms: positionTimestampMs,
+            ...positionTiming,
+          } : {}),
           ...(reconciliationWindowMs !== null ? {reconciliation_window_ms: reconciliationWindowMs} : {}),
           ...(reconciliationModeValue ? {reconciliation_mode: reconciliationModeValue} : {}),
         }
@@ -89,7 +126,9 @@ export function createLushKeyboardVectorsHook({
         if (previewed) pendingPreviews.set(id, element)
         try {
           this.pushEvent(ACTION_EVENT, payload, reply => {
+            if (destroyed) return
             const accepted = reply?.accepted === true
+            if (id === latestActionId && accepted) acceptedAction = {id, velocity: vector}
             if (!accepted && previewed) {
               resolveLinearActionPreview?.(element, id, false)
               pendingPreviews.delete(id)
@@ -144,6 +183,7 @@ export function createLushKeyboardVectorsHook({
       const onScopedKeyDown = event => onKeyDown(event)
       const onScopedKeyUp = event => onKeyUp(event)
 
+      reportTimer = setTimeout(reportPosition, 500)
       schemeSelect?.addEventListener("change", onSchemeChange)
       root.addEventListener("lush:action:handoff", onHandoff)
       document.addEventListener("keydown", onScopedKeyDown)
@@ -154,6 +194,7 @@ export function createLushKeyboardVectorsHook({
         cleanup() {
           if (destroyed) return
           destroyed = true
+          clearTimeout(reportTimer)
           schemeSelect?.removeEventListener("change", onSchemeChange)
           root.removeEventListener("lush:action:handoff", onHandoff)
           for (const [id, element] of pendingPreviews) resolveLinearActionPreview?.(element, id, false)

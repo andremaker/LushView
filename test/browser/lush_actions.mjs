@@ -52,7 +52,7 @@ const control = element("launch", {
   "lush-target": "orb",
   "lush-velocity": "120, -30",
 })
-const target = element("orb")
+const target = element("orb", {"lush-extrapolate": "cx cy", cx: "12", cy: "18"})
 const root = rootWith(control, target)
 const sent = []
 const previews = []
@@ -86,6 +86,9 @@ assert.equal(sent[0].name, "lush:action")
 assert.equal(sent[0].payload.action, "linear")
 assert.equal(sent[0].payload.target, "orb")
 assert.deepEqual(sent[0].payload.velocity, [120, -30])
+assert.deepEqual(sent[0].payload.position, [12, 18])
+assert.ok(Number.isFinite(sent[0].payload.position_timestamp_ms))
+assert.equal(sent[0].payload.position_age_ms, 0)
 assert.equal(previews.length, 1)
 
 const nestedView = element("nested-liveview", {"data-phx-main": ""}, root)

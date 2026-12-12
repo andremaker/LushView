@@ -214,10 +214,8 @@ function renderTimeline(element, state, now) {
 
   const cursor = now - state.offset - state.buffer
   const latestTimestamp = state.samples[state.samples.length - 1].timestamp
-  const coursePrediction = state.coursePrediction?.courseId === state.courseId
-    ? state.coursePrediction
-    : null
-  if (coursePrediction) advanceCoursePrediction(element, coursePrediction, now)
+  const coursePrediction = state.heldPosition ?? state.coursePrediction
+  if (!state.heldPosition && coursePrediction) advanceCoursePrediction(element, coursePrediction, now)
   let stopAtServerTime = latestTimestamp + state.buffer
 
   for (const attribute of state.attributes) {
@@ -402,9 +400,13 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
   state.correctionDuration = numericOption(element, "lush-reconcile-duration", isClientResponsive ? 350 : 150)
   const previousSpeed = state.lastSpeedMagnitude
   const currentSpeed = speedFromSnapshot(state, values)
-  state.lastSpeedMagnitude = currentSpeed
+  if (currentSpeed > 0 || !isClientResponsive) state.lastSpeedMagnitude = currentSpeed
   const snapWindowMs = numericOption(element, "lush-reconcile-snap-window-ms", 500)
-  const responsiveThreshold = Math.max(20, Math.max(previousSpeed, currentSpeed) * snapWindowMs / 1000)
+  const fallbackSpeed = Math.max(previousSpeed, currentSpeed)
+  const baseSpeed = numericOption(element, "lush-base-speed", fallbackSpeed)
+  const responsiveThreshold = element.getAttribute("lush-base-speed") !== null
+    ? baseSpeed * snapWindowMs / 1000
+    : Math.max(20, fallbackSpeed * snapWindowMs / 1000)
   const courseId = element.getAttribute("data-lush-action-id")
   state.correctionThreshold = numericOption(
     element,
@@ -413,17 +415,20 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
   )
 
   const cursor = now - state.offset - state.buffer
-  const activeCoursePrediction = isClientResponsive && currentSpeed > 0 &&
-    state.coursePrediction?.courseId === courseId
-    ? state.coursePrediction
+  const preview = state.linearPreview
+  const pendingStop = isClientResponsive && preview?.velocity.every(value => value === 0)
+  const activeCoursePrediction = isClientResponsive
+    ? state.heldPosition ?? state.coursePrediction
     : null
-  if (state.coursePrediction && !activeCoursePrediction) state.coursePrediction = null
 
-  if (activeCoursePrediction) {
-    const predictedPosition = advanceCoursePrediction(element, activeCoursePrediction, now)
+  if (pendingStop || activeCoursePrediction) {
+    const tracked = pendingStop ? preview : activeCoursePrediction
+    const predictedPosition = pendingStop ? preview.origin : state.heldPosition
+      ? state.heldPosition.position
+      : advanceCoursePrediction(element, activeCoursePrediction, now)
     const serverPosition = []
 
-    for (const attribute of activeCoursePrediction.attributes) {
+    for (const attribute of tracked.attributes) {
       const next = snapshotValue(
         element,
         state.samples,
@@ -438,12 +443,12 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
 
     const divergence = Math.hypot(...predictedPosition.map((value, index) => value - serverPosition[index]))
     if (divergence > state.correctionThreshold) {
-      activeCoursePrediction.position = serverPosition
-      activeCoursePrediction.velocity = activeCoursePrediction.attributes.map((attribute, index) => {
-        const velocityAttribute = state.velocityAttributes.get(attribute)
-        return values.get(velocityAttribute)?.[0] ?? activeCoursePrediction.velocity[index]
-      })
-      activeCoursePrediction.lastRenderedAt = now
+      if (pendingStop) {
+        preview.origin = serverPosition
+      } else {
+        activeCoursePrediction.position = serverPosition
+        activeCoursePrediction.lastRenderedAt = now
+      }
       state.corrections.clear()
     }
 
@@ -502,7 +507,14 @@ export function preserveAnimationAttributes(from, to, now = performance.now()) {
   if (state.linearPreview && to.getAttribute("data-lush-action-id") === state.linearPreview.requestId) {
     const requestId = state.linearPreview.requestId
     if (clientResponsive(to)) {
-      promotePreviewToCourse(from, state, requestId, now)
+      const preview = state.linearPreview
+      if (preview.velocity.every(value => value === 0)) {
+        state.heldPosition = {attributes: preview.attributes, position: preview.origin}
+        state.coursePrediction = null
+      } else {
+        state.heldPosition = null
+        promotePreviewToCourse(from, state, requestId, now)
+      }
     }
     state.linearPreview = null
     if (typeof from.dispatchEvent === "function" && typeof CustomEvent === "function") {
@@ -613,6 +625,47 @@ export function preserveAnimationAttributes(from, to, now = performance.now()) {
   }
 
   if (state.tracks.size === 0) activeElements.delete(from)
+}
+
+/** Read the client's logical position, independently of the rendered attribute value. */
+export function logicalPosition(element, now = performance.now()) {
+  if (typeof element?.getAttribute !== "function") return null
+  const state = elementStates.get(element)
+  if (!state) {
+    const attributes = [...attributeList(element, "lush-extrapolate")].slice(0, 2)
+    const values = attributes.map(attribute => parseNumbers(element.getAttribute(attribute)))
+    return values.length === 2 && values.every(value => value?.length === 1)
+      ? values.map(value => value[0])
+      : null
+  }
+
+  const prediction = state.linearPreview ? null : state.coursePrediction
+  if (prediction?.attributes.length === 2) {
+    const elapsedMs = Math.max(0, now - prediction.lastRenderedAt)
+    return prediction.attributes.map((attribute, index) => applyAttributeBounds(
+      element,
+      attribute,
+      [prediction.position[index] + prediction.velocity[index] * elapsedMs / 1000],
+    )[0])
+  }
+
+  const preview = state.linearPreview
+  if (preview?.attributes.length === 2) {
+    const elapsedMs = Math.min(Math.max(0, now - preview.startedAt), preview.limitMs)
+    return preview.attributes.map((attribute, index) => applyAttributeBounds(
+      element,
+      attribute,
+      [preview.origin[index] + preview.velocity[index] * elapsedMs / 1000],
+    )[0])
+  }
+
+  if (state.heldPosition) return [...state.heldPosition.position]
+
+  const attributes = [...attributeList(element, "lush-extrapolate")].slice(0, 2)
+  const values = attributes.map(attribute => parseNumbers(element.getAttribute(attribute)))
+  return values.length === 2 && values.every(value => value?.length === 1)
+    ? values.map(value => value[0])
+    : null
 }
 
 /** Start a temporary linear projection over the target's declared coordinates. */

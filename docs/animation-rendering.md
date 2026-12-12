@@ -87,6 +87,10 @@ correction when a course ends or changes.
 - `lush-reconcile-preview-limit` is milliseconds. It bounds
 local projection while a request waits for a matching render. Declared
 `lush-bounds` also clamp every preview frame.
+- Set `lush-base-speed` to the configured normal speed in pixels per second.
+  Set the same `base_speed` on the server action target. Pursuit uses this
+  speed and the browser multiplies it by the snap window in seconds.
+  Current velocity can change with input, including dropping to zero on release.
 - `lush-reconcile-snap-window-ms` is milliseconds. In this
 mode, the default snap distance is the greater of 20 px and the larger of the
 previous or incoming speed multiplied by this window. Speeds use px/s, so the
@@ -94,34 +98,50 @@ result is pixels. `lush-reconcile-snap-threshold` can override that distance in
 pixels. The demo uses a 1500 ms window; at 180 px/s this gives a 270 px default
 threshold.
 
-A target's `data-lush-action-id` identifies its current motion course. The
-browser keeps an accepted action preview until a patched target carries the
-matching request ID, then continues advancing that same predicted course across
-ordinary server samples. It compares the client prediction with the server
-course projected from each timestamp. Samples within the configured snap
+A target's `data-lush-action-id` acknowledges an action request; it does not
+transfer position ownership. The browser keeps a logical position and velocity
+separate from the rendered attributes. It compares that client course with the
+server course projected from each timestamp, regardless of whether a sample's
+action ID matches, is old, or is missing. Samples within the configured snap
 distance do not restart or pull the client course. A gap over the threshold
-restarts prediction from the server course. A zero-velocity stop invalidates
-the moving course. The action request includes the target's current rendered
-position and configured snap window. The LiveView callback can move its state to
-that reported position when it is within tolerance; when the report is outside
-tolerance, the server keeps its position and the renderer corrects the client
-toward it. Corrections keep their original deadline when more samples arrive,
-so frequent updates do not extend them indefinitely.
+updates the client position to the timestamp-projected server position; the
+action ID itself never causes a snap. Stop samples keep the stopped logical
+position until the same threshold is exceeded. An explicit rejected action
+restores the previous client position. A preview timeout or preview limit holds
+the current position and ends local velocity; matching IDs acknowledge a
+request without extending that deadline. These client-side divergence checks
+are the only snap decisions; the server does not send a position correction.
+
+The action request includes the target's current logical position, its client
+timestamp, a server-clock projection when synchronized, and an estimated
+one-way transit time as fallback. `LushView.LushActions` validates the
+position and timing metadata, then projects the client position through the
+transit interval using the accepted velocity. In `:client_responsive` mode,
+this projected logical position becomes the server pursuit target. The library advances the configured server
+position assigns toward that target on server time at the accepted movement
+speed; a stop uses the prior movement speed while leaving the reported endpoint
+unprojected. Each tick updates the stored action-state position and server
+timestamp. It does not replace the current server position with the endpoint or
+send the target back as a correction. The time window controls the
+client's divergence threshold; it does not reject the server's pursuit target.
+Applications remain responsible for action and velocity validation. The
+library owns the configured position assigns while a pursuit is active, so
+application motion handlers should not write those same assigns concurrently.
 
 The target declares its reconciliation mode and snap window. In
-`:client_responsive` mode, `LushView.LushActions` resolves the accepted
-callback's server position against the validated client-reported position,
-using the velocity before and after the action. The library updates the
+`:client_responsive` mode, `LushView.LushActions` uses the validated
+client logical position and estimates where it has advanced by action arrival,
+using the accepted velocity and transit-time metadata. The library advances the
 LiveView's `:x` and `:y` assigns when present, or the two assign names selected
-by `position_assigns` in that target's `:action_targets` entry. The same
-resolved position is returned to the renderer, so the browser and server begin
-from one result.
+by `position_assigns` in that target's `:action_targets` entry, toward the
+projected position over subsequent server ticks. A target can set
+`timestamp_assign` in `:action_targets` to update its rendered sample timestamp
+on those ticks; the library also records the server timestamp in its action
+state.
 
-The server remains responsible for validating actions. The library accepts the
-reported position only within the time-derived tolerance; otherwise it keeps
-the server position and the renderer corrects the client. The LushActions
-LiveView hook synchronizes a monotonic server clock
-while a view is mounted. It samples every 500 ms for five seconds, then every 30
+The server remains responsible for validating actions and velocities. The
+LushActions LiveView hook synchronizes a monotonic server clock while a view
+is mounted. It samples every 500 ms for five seconds, then every 30
 seconds, and uses the shortest round trip from the past five minutes after at
 least two replies. Rendering and actions continue using the arrival estimate
 while the exchange runs. It restarts the exchange after reconnecting. Each hook
@@ -139,3 +159,8 @@ stop, repeated stop samples through the original 350 ms correction deadline,
 rejected-stop resumption, and a 622 px divergence that exceeds the 270 px
 configured threshold and snaps. These checks exercise timestamp projection and
 handoff math; they do not model an actual network or browser frame scheduler.
+
+Pursuit uses the direction from the server position to the client target, even
+when the server is ahead or either input velocity is zero. The client compares
+a stationary position against the same threshold, including while awaiting a
+stop acknowledgement.

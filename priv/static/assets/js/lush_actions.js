@@ -1,4 +1,4 @@
-import {estimateServerClockOffset, setServerClockOffset} from "./lush_renderer.js"
+import {estimateServerClockOffset, logicalPosition, setServerClockOffset} from "./lush_renderer.js"
 
 const ACTION_EVENT = "lush:action"
 const PREVIEW_TIMEOUT_MS = 10_000
@@ -29,6 +29,8 @@ function parseVelocity(control) {
 }
 
 function reportedPosition(target) {
+  const logical = logicalPosition(target)
+  if (logical) return logical
   const attributes = (target?.getAttribute?.("lush-extrapolate") || "").trim().split(/\s+/).filter(Boolean)
   if (attributes.length !== 2) return null
   const values = attributes.map(attribute => target.getAttribute(attribute))
@@ -75,6 +77,7 @@ export function createLushActionsHook({
       let clockSyncGeneration = 0
       let clockSyncStarted = false
       let clockSyncTimer = null
+      let estimatedOneWayMs = 0
 
       function finish(id, accepted) {
         const request = pending.get(id)
@@ -118,6 +121,7 @@ export function createLushActionsHook({
               if (measurements.length >= 2) {
                 const best = measurements.reduce((a, b) => a.rtt <= b.rtt ? a : b)
                 setServerClockOffset(best.offset, clockScope)
+                estimatedOneWayMs = best.rtt / 2
               }
             })
           } catch (_error) {
@@ -136,6 +140,7 @@ export function createLushActionsHook({
         clockSyncGeneration++
         clearTimeout(clockSyncTimer)
         setServerClockOffset(null, clockScope)
+        if (root.__lushPositionTiming === getPositionTiming) delete root.__lushPositionTiming
         if (root.__lushClockScope === clockScope) delete root.__lushClockScope
         root.removeEventListener("click", onClick)
         root.removeEventListener("lush:action:handoff", onHandoff)
@@ -145,6 +150,10 @@ export function createLushActionsHook({
           if (request.previewed) resolveLinearActionPreview(request.target, id, false)
         }
         pending.clear()
+      }
+
+      function getPositionTiming() {
+        return {position_age_ms: estimatedOneWayMs}
       }
 
       function onClick(event) {
@@ -159,6 +168,7 @@ export function createLushActionsHook({
         if (!target || !velocity) return
 
         const position = reportedPosition(target)
+        const positionTimestampMs = performance.now()
         const reconciliationWindowMs = reconciliationWindow(target)
         const reconciliationModeValue = reconciliationMode(target)
         const id = requestId()
@@ -179,7 +189,11 @@ export function createLushActionsHook({
         try {
           const payload = {id, action, target: target.id}
           if (action === "linear") payload.velocity = velocity
-          if (position) payload.position = position
+          if (position) {
+            payload.position = position
+            payload.position_timestamp_ms = positionTimestampMs
+            Object.assign(payload, getPositionTiming())
+          }
           if (reconciliationWindowMs !== null) payload.reconciliation_window_ms = reconciliationWindowMs
           if (reconciliationModeValue) payload.reconciliation_mode = reconciliationModeValue
           hook.pushEvent(ACTION_EVENT, payload, reply => {
@@ -192,6 +206,7 @@ export function createLushActionsHook({
       }
 
       this._lushActions = {cleanup, syncClock, needsClockSync: () => !clockSyncStarted}
+      root.__lushPositionTiming = getPositionTiming
       rootCleanups.set(root, cleanup)
       root.addEventListener("click", onClick)
       syncClock()
