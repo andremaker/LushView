@@ -274,6 +274,9 @@ function renderActionCourse(element, state, now) {
 }
 
 function sampleActionCourseForElement(element, course, now) {
+  if (course.localStart != null) {
+    return sampleActionCourse(course, course.startedAt + (now - course.localStart))
+  }
   const clockOffset = serverClockOffsetFor(element)
   return sampleActionCourse(course, now + (clockOffset ?? course.fallbackOffset))
 }
@@ -293,13 +296,25 @@ export function registerActionCourse(element, course, fallbackOffset = 0) {
       course.attributes.length !== 2 || !Array.isArray(course.actions) ||
       !Number.isFinite(course.startedAt) || !Number.isFinite(fallbackOffset)) return false
 
-  if (state.actionCourse?.raw === course.raw && state.actionCourse.id === course.id &&
-      state.actionCourse.attributes.join("\0") === course.attributes.join("\0")) {
-    schedule(element, state)
-    return true
+  const current = state.actionCourse
+  if (!current || current.raw !== course.raw || current.id !== course.id ||
+      current.attributes.join("\0") !== course.attributes.join("\0")) {
+    const endpoint = course.actions.reduce((position, action) => action.to ?? position, course.origin)
+    state.actionCourse = {...course, endpoint, fallbackOffset}
+    if (state.previewStart?.id === course.id && clientResponsive(element)) {
+      state.actionCourse.localStart = state.previewStart.timestamp
+    }
+    state.previewStart = null
   }
-  const endpoint = course.actions.reduce((position, action) => action.to ?? position, course.origin)
-  state.actionCourse = {...course, endpoint, fallbackOffset}
+  // Compare both phases of the same path, including pauses and reversals.
+  const active = state.actionCourse
+  if (active.localStart != null && !hasPendingStopPreview(state)) {
+    const now = performance.now()
+    const local = sampleActionCourseForElement(element, active, now)
+    const server = sampleActionCourse(active, now + (serverClockOffsetFor(element) ?? fallbackOffset))
+    const distance = Math.hypot(...local.position.map((value, i) => value - server.position[i]))
+    if (!clientResponsive(element) || distance > state.correctionThreshold) active.localStart = null
+  }
   actionCourseElements.add(element)
   schedule(element, state)
   return true
@@ -603,6 +618,10 @@ export function preserveAnimationAttributes(from, to, now = performance.now()) {
       if (preview.velocity.every(value => value === 0)) {
         state.heldPosition = course
         state.coursePrediction = null
+      } else if (to.getAttribute("data-lush-action-course")) {
+        state.heldPosition = null
+        state.coursePrediction = null
+        state.previewStart = {id: preview.id, timestamp: preview.timestamp}
       } else {
         state.heldPosition = null
         advanceActionCoursePrediction(from, course, now)

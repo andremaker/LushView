@@ -2,7 +2,6 @@ import {logicalBounds, logicalMotion, logicalPosition} from "./lush_renderer.js"
 
 const ACTION_EVENT = "lush:action"
 let nextRequestId = 1
-let nextInputIndex = 1
 
 const DEFAULT_KEYS = {
   up: "ArrowUp",
@@ -140,7 +139,6 @@ export function createLushKeyboardVectorsHook({
           id,
           action,
           target,
-          input_index: nextInputIndex++,
           ...(action === "linear" ? {velocity: vector} : {}),
           ...(position ? {
             position,

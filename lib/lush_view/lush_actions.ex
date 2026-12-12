@@ -150,29 +150,11 @@ defmodule LushView.LushActions do
 
     case validate_request(params) do
       {:ok, request} ->
-        case accept_input_index(request, socket) do
-          {:ok, socket} ->
-            require_base_speed!(request, socket)
-            dispatch(request, socket)
-
-          :stale ->
-            rejection(request.id, "stale_input", socket)
-        end
+        require_base_speed!(request, socket)
+        dispatch(request, socket)
 
       {:error, reason} ->
         rejection(valid_id(request_id), reason, socket)
-    end
-  end
-
-  defp accept_input_index(%{input_index: nil}, socket), do: {:ok, socket}
-
-  defp accept_input_index(%{target: target, input_index: index}, socket) do
-    indexes = Map.get(socket.assigns, :lush_input_indexes, %{})
-
-    if index > Map.get(indexes, target, -1) do
-      {:ok, assign(socket, :lush_input_indexes, Map.put(indexes, target, index))}
-    else
-      :stale
     end
   end
 
@@ -629,7 +611,6 @@ defmodule LushView.LushActions do
        ) do
     with {:ok, id} <- validate_id(id),
          {:ok, target} <- validate_target(target),
-         {:ok, input_index} <- validate_input_index(Map.get(params, "input_index")),
          {:ok, velocity} <- validate_vector(velocity),
          {:ok, requested_position} <-
            validate_optional_vector(Map.get(params, "position"), "invalid_position"),
@@ -649,7 +630,6 @@ defmodule LushView.LushActions do
          id: id,
          action: :linear,
          target: target,
-         input_index: input_index,
          requested_velocity: velocity,
          requested_position: requested_position,
          position_timestamp_ms: position_timestamp_ms,
@@ -665,7 +645,6 @@ defmodule LushView.LushActions do
   defp validate_request(%{"id" => id, "action" => "stop", "target" => target} = params) do
     with {:ok, id} <- validate_id(id),
          {:ok, target} <- validate_target(target),
-         {:ok, input_index} <- validate_input_index(Map.get(params, "input_index")),
          {:ok, requested_position} <-
            validate_optional_vector(Map.get(params, "position"), "invalid_position"),
          {:ok, bounds} <- validate_optional_bounds(Map.get(params, "bounds")),
@@ -684,7 +663,6 @@ defmodule LushView.LushActions do
          id: id,
          action: :stop,
          target: target,
-         input_index: input_index,
          requested_position: requested_position,
          position_timestamp_ms: position_timestamp_ms,
          bounds: bounds,
@@ -700,10 +678,6 @@ defmodule LushView.LushActions do
     do: {:error, "unsupported_action"}
 
   defp validate_request(_params), do: {:error, "invalid_request"}
-
-  defp validate_input_index(nil), do: {:ok, nil}
-  defp validate_input_index(value) when is_integer(value) and value >= 0, do: {:ok, value}
-  defp validate_input_index(_value), do: {:error, "invalid_input_index"}
 
   defp validate_id(id)
        when is_binary(id) and byte_size(id) > 0 and byte_size(id) <= @max_id_length,
