@@ -1,6 +1,7 @@
 const activeElements = new Map()
 const elementStates = new WeakMap()
 let frameHandle = null
+const actionCourseElements = new Set()
 const serverClockOffsets = new WeakMap()
 let fallbackServerClockOffset = null
 
@@ -27,12 +28,23 @@ export function setServerClockOffset(offsetMs, scope = null) {
   }
 
   for (const [element, state] of activeElements) {
-    if (!state.timestamped || !state.clientResponsive || clockScopeFor(element) !== scope) continue
+    if (clockScopeFor(element) !== scope || (!state.actionCourse && (!state.timestamped || !state.clientResponsive))) continue
+    if (state.actionCourse) {
+      schedule(element, state)
+      continue
+    }
     const currentOffset = serverClockOffsetFor(element)
     state.offset = currentOffset === null
       ? performance.now() - state.samples[state.samples.length - 1].timestamp
       : -currentOffset
     schedule(element, state)
+  }
+  for (const element of actionCourseElements) {
+    if (element.isConnected === false) {
+      actionCourseElements.delete(element)
+      continue
+    }
+    if (clockScopeFor(element) === scope) schedule(element, elementStates.get(element))
   }
   return true
 }
@@ -170,50 +182,127 @@ function applyAttributeBounds(element, attribute, value) {
   return [Math.max(bounds.minimumPx, Math.min(bounds.maximumPx, value[0]))]
 }
 
-function advanceCoursePrediction(element, prediction, now) {
-  const elapsedMs = Math.max(0, now - prediction.lastRenderedAt)
-  for (let index = 0; index < prediction.attributes.length; index++) {
-    const advanced = advanceScalarPx(
-      element,
-      prediction.attributes[index],
-      prediction.position[index],
-      prediction.velocity[index],
-      elapsedMs,
-    )
-    prediction.position[index] = advanced.positionPx
-    prediction.velocity[index] = advanced.velocityPxPerSecond
-  }
-  prediction.lastRenderedAt = now
-  return prediction.position
+// Input identity and motion stay together through preview, handoff and stop.
+// The caller chooses the time horizon and owns reconciliation.
+function linearActionCourse(id, attributes, position, velocity, timestamp) {
+  return {id, attributes, position, velocity, timestamp}
 }
 
-function promotePreviewToCourse(element, state, requestId, now) {
-  const preview = state.linearPreview
-  if (!preview || preview.requestId !== requestId) return
+function hasPendingStopPreview(state) {
+  return state.linearPreview?.velocity.every(value => value === 0) === true
+}
 
-  const elapsedMs = Math.max(0, now - preview.startedAt)
-  const position = []
-  const velocity = []
-  for (let index = 0; index < preview.attributes.length; index++) {
-    const advanced = advanceScalarPx(
-      element,
-      preview.attributes[index],
-      preview.origin[index],
-      preview.velocity[index],
-      elapsedMs,
-    )
-    position.push(advanced.positionPx)
-    velocity.push(advanced.velocityPxPerSecond)
+function actionCourseOwnsAttribute(state, attribute) {
+  return state.actionCourse?.attributes.includes(attribute) && !hasPendingStopPreview(state)
+}
+
+function evaluateActionCourse(element, course, now, limitMs = Infinity) {
+  const elapsedMs = Math.min(Math.max(0, now - course.timestamp), limitMs)
+  const axes = course.attributes.map((attribute, index) => advanceScalarPx(
+    element, attribute, course.position[index], course.velocity[index], elapsedMs,
+  ))
+  return {
+    position: axes.map(axis => axis.positionPx),
+    velocity: axes.map(axis => axis.velocityPxPerSecond),
+  }
+}
+
+function advanceActionCoursePrediction(element, course, now) {
+  Object.assign(course, evaluateActionCourse(element, course, now), {timestamp: now})
+  return course.position
+}
+
+function sampleActionCourse(course, serverTime) {
+  let elapsed = serverTime - course.startedAt
+  if (elapsed <= 0) return {position: course.origin, velocity: [0, 0], completed: false}
+  if (course.repeat) elapsed = ((elapsed % course.durationMs) + course.durationMs) % course.durationMs
+  else if (elapsed >= course.durationMs) {
+    return {position: course.endpoint, velocity: [0, 0], completed: true}
   }
 
-  state.coursePrediction = {
-    requestId,
-    courseId: requestId,
-    attributes: preview.attributes,
-    position,
-    velocity,
-    lastRenderedAt: now,
+  let cursor = 0
+  for (const action of course.actions) {
+    const duration = action.durationMs ?? action.pauseMs
+    if (elapsed < cursor + duration) {
+      if (action.pauseMs !== undefined) return {position: action.at, velocity: [0, 0], completed: false}
+
+      const time = Math.max(0, elapsed - cursor)
+      const ramp = action.rampMs
+      let amount
+      let fractionVelocity
+      if (ramp === 0) {
+        amount = time / action.durationMs
+        fractionVelocity = 1000 / action.durationMs
+      } else {
+        const area = action.durationMs - ramp
+        if (time < ramp) {
+          amount = time * time / (2 * ramp * area)
+          fractionVelocity = time / (ramp * area) * 1000
+        } else if (time <= action.durationMs - ramp) {
+          amount = (time - ramp / 2) / area
+          fractionVelocity = 1000 / area
+        } else {
+          const remaining = action.durationMs - time
+          amount = 1 - remaining * remaining / (2 * ramp * area)
+          fractionVelocity = remaining / (ramp * area) * 1000
+        }
+      }
+      const delta = action.to.map((coordinate, index) => coordinate - action.from[index])
+      return {
+        position: action.from.map((coordinate, index) => coordinate + delta[index] * amount),
+        velocity: delta.map(coordinate => coordinate * fractionVelocity),
+        completed: false,
+      }
+    }
+    cursor += duration
   }
+  return {position: course.endpoint, velocity: [0, 0], completed: !course.repeat}
+}
+
+function renderActionCourse(element, state, now) {
+  const course = state.actionCourse
+  if (!course) return false
+  if (hasPendingStopPreview(state)) return true
+  const sample = sampleActionCourseForElement(element, course, now)
+  for (let index = 0; index < course.attributes.length; index++) {
+    const attribute = course.attributes[index]
+    const bounded = applyAttributeBounds(element, attribute, [sample.position[index]])
+    const current = element.getAttribute(attribute)
+    if (current !== null) element.setAttribute(attribute, formatNumbers(bounded, current))
+  }
+  return !sample.completed
+}
+
+function sampleActionCourseForElement(element, course, now) {
+  const clockOffset = serverClockOffsetFor(element)
+  return sampleActionCourse(course, now + (clockOffset ?? course.fallbackOffset))
+}
+
+/** Register or clear an absolute-time movement course on a target element. */
+export function registerActionCourse(element, course, fallbackOffset = 0) {
+  if (!element || typeof element.getAttribute !== "function") return false
+  const state = ensureState(element)
+  if (course === null) {
+    if (!state.actionCourse) return false
+    state.actionCourse = null
+    actionCourseElements.delete(element)
+    schedule(element, state)
+    return true
+  }
+  if (!course || typeof course.id !== "string" || !Array.isArray(course.attributes) ||
+      course.attributes.length !== 2 || !Array.isArray(course.actions) ||
+      !Number.isFinite(course.startedAt) || !Number.isFinite(fallbackOffset)) return false
+
+  if (state.actionCourse?.raw === course.raw && state.actionCourse.id === course.id &&
+      state.actionCourse.attributes.join("\0") === course.attributes.join("\0")) {
+    schedule(element, state)
+    return true
+  }
+  const endpoint = course.actions.reduce((position, action) => action.to ?? position, course.origin)
+  state.actionCourse = {...course, endpoint, fallbackOffset}
+  actionCourseElements.add(element)
+  schedule(element, state)
+  return true
 }
 
 function renderTimeline(element, state, now) {
@@ -222,16 +311,17 @@ function renderTimeline(element, state, now) {
   const cursor = now - state.offset - state.buffer
   const latestTimestamp = state.samples[state.samples.length - 1].timestamp
   const coursePrediction = state.heldPosition ?? state.coursePrediction
-  if (!state.heldPosition && coursePrediction) advanceCoursePrediction(element, coursePrediction, now)
+  if (!state.heldPosition && coursePrediction) advanceActionCoursePrediction(element, coursePrediction, now)
   let stopAtServerTime = latestTimestamp + state.buffer
 
   for (const attribute of state.attributes) {
+    if (actionCourseOwnsAttribute(state, attribute)) continue
     const latest = state.samples[state.samples.length - 1].values.get(attribute)
     if (!latest || element.getAttribute(attribute) === null) continue
 
-    const courseIndex = coursePrediction?.attributes.indexOf(attribute) ?? -1
-    if (courseIndex >= 0) {
-      const value = applyAttributeBounds(element, attribute, [coursePrediction.position[courseIndex]])
+    const actionCourseIndex = coursePrediction?.attributes.indexOf(attribute) ?? -1
+    if (actionCourseIndex >= 0) {
+      const value = applyAttributeBounds(element, attribute, [coursePrediction.position[actionCourseIndex]])
       const original = element.getAttribute(attribute) || state.formats.get(attribute) || ""
       const rendered = formatNumbers(value, original)
       if (element.getAttribute(attribute) !== rendered) element.setAttribute(attribute, rendered)
@@ -267,6 +357,7 @@ function renderTimeline(element, state, now) {
 function renderArrivalTracks(element, state, now) {
   let active = false
   for (const [attribute, track] of state.tracks) {
+    if (actionCourseOwnsAttribute(state, attribute)) continue
     const progress = Math.min(1, Math.max(0, (now - track.startedAt) / track.duration))
     const values = interpolateNumbers(track.from, track.to, progress)
     const rendered = progress === 1 ? track.target : formatNumbers(values, track.format)
@@ -280,9 +371,10 @@ function renderArrivalTracks(element, state, now) {
 function renderLinearPreview(element, state, now) {
   const coursePrediction = state.linearPreview ? null : state.coursePrediction
   if (coursePrediction) {
-    advanceCoursePrediction(element, coursePrediction, now)
+    advanceActionCoursePrediction(element, coursePrediction, now)
     for (let index = 0; index < coursePrediction.attributes.length; index++) {
       const attribute = coursePrediction.attributes[index]
+      if (actionCourseOwnsAttribute(state, attribute)) continue
       const value = applyAttributeBounds(element, attribute, [coursePrediction.position[index]])
       const current = element.getAttribute(attribute)
       if (current !== null) element.setAttribute(attribute, formatNumbers(value, current))
@@ -293,21 +385,15 @@ function renderLinearPreview(element, state, now) {
   const preview = state.linearPreview
   if (!preview) return false
 
-  const elapsedMs = Math.min(Math.max(0, now - preview.startedAt), preview.limitMs)
+  const {position} = evaluateActionCourse(element, preview, now, preview.limitMs)
   for (let index = 0; index < preview.attributes.length; index++) {
     const attribute = preview.attributes[index]
-    const projected = advanceScalarPx(
-      element,
-      attribute,
-      preview.origin[index],
-      preview.velocity[index],
-      elapsedMs,
-    ).positionPx
-    const value = applyAttributeBounds(element, attribute, [projected])[0]
+    if (actionCourseOwnsAttribute(state, attribute)) continue
+    const value = position[index]
     const current = element.getAttribute(attribute)
     if (current !== null) element.setAttribute(attribute, formatNumbers([value], current))
   }
-  return elapsedMs < preview.limitMs
+  return hasPendingStopPreview(state) || Math.max(0, now - preview.timestamp) < preview.limitMs
 }
 
 function renderFrame(now) {
@@ -317,6 +403,7 @@ function renderFrame(now) {
   for (const [element, state] of activeElements) {
     if (!element.isConnected) {
       activeElements.delete(element)
+      actionCourseElements.delete(element)
       continue
     }
 
@@ -324,8 +411,9 @@ function renderFrame(now) {
       ? renderTimeline(element, state, now)
       : renderArrivalTracks(element, state, now)
     const previewActive = renderLinearPreview(element, state, now)
-    if (active || previewActive) needsAnotherFrame = true
-    if (!active && !previewActive) activeElements.delete(element)
+    const actionCourseActive = renderActionCourse(element, state, now)
+    if (active || previewActive || actionCourseActive) needsAnotherFrame = true
+    if (!active && !previewActive && !actionCourseActive) activeElements.delete(element)
   }
 
   if (needsAnotherFrame) frameHandle = requestAnimationFrame(renderFrame)
@@ -341,11 +429,12 @@ function ensureState(element) {
   if (!state) {
     state = {
       tracks: new Map(),
+      actionCourse: null,
       attributes: new Set(),
       extrapolate: new Set(),
       corrections: new Map(),
       coursePrediction: null,
-      courseId: null,
+      actionCourseId: null,
       formats: new Map(),
       samples: [],
       offset: null,
@@ -414,7 +503,7 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
   const responsiveThreshold = element.getAttribute("lush-base-speed") !== null
     ? baseSpeed * snapWindowMs / 1000
     : Math.max(20, fallbackSpeed * snapWindowMs / 1000)
-  const courseId = element.getAttribute("data-lush-action-id")
+  const actionCourseId = element.getAttribute("data-lush-action-id")
   state.correctionThreshold = numericOption(
     element,
     "lush-reconcile-snap-threshold",
@@ -424,15 +513,15 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
   const cursor = now - state.offset - state.buffer
   const preview = state.linearPreview
   const pendingStop = isClientResponsive && preview?.velocity.every(value => value === 0)
-  const activeCoursePrediction = isClientResponsive
+  const activeActionCoursePrediction = isClientResponsive
     ? state.heldPosition ?? state.coursePrediction
     : null
 
-  if (pendingStop || activeCoursePrediction) {
-    const tracked = pendingStop ? preview : activeCoursePrediction
-    const predictedPosition = pendingStop ? preview.origin : state.heldPosition
+  if (pendingStop || activeActionCoursePrediction) {
+    const tracked = pendingStop ? preview : activeActionCoursePrediction
+    const predictedPosition = pendingStop ? preview.position : state.heldPosition
       ? state.heldPosition.position
-      : advanceCoursePrediction(element, activeCoursePrediction, now)
+      : advanceActionCoursePrediction(element, activeActionCoursePrediction, now)
     const serverPosition = []
 
     for (const attribute of tracked.attributes) {
@@ -451,15 +540,15 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
     const divergence = Math.hypot(...predictedPosition.map((value, index) => value - serverPosition[index]))
     if (divergence > state.correctionThreshold) {
       if (pendingStop) {
-        preview.origin = serverPosition
+        preview.position = serverPosition
       } else {
-        activeCoursePrediction.position = serverPosition
-        activeCoursePrediction.lastRenderedAt = now
+        activeActionCoursePrediction.position = serverPosition
+        activeActionCoursePrediction.timestamp = now
       }
       state.corrections.clear()
     }
 
-    state.courseId = courseId
+    state.actionCourseId = actionCourseId
     return true
   }
 
@@ -493,7 +582,7 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
   }
 
   for (const [attribute, correction] of corrections) state.corrections.set(attribute, correction)
-  state.courseId = courseId
+  state.actionCourseId = actionCourseId
   return true
 }
 
@@ -511,16 +600,18 @@ export function preserveAnimationAttributes(from, to, now = performance.now()) {
   }
 
   const state = ensureState(from)
-  if (state.linearPreview && to.getAttribute("data-lush-action-id") === state.linearPreview.requestId) {
-    const requestId = state.linearPreview.requestId
+  if (state.linearPreview && to.getAttribute("data-lush-action-id") === state.linearPreview.id) {
+    const requestId = state.linearPreview.id
     if (clientResponsive(to)) {
       const preview = state.linearPreview
+      const course = linearActionCourse(preview.id, preview.attributes, preview.position, preview.velocity, preview.timestamp)
       if (preview.velocity.every(value => value === 0)) {
-        state.heldPosition = {attributes: preview.attributes, position: preview.origin}
+        state.heldPosition = course
         state.coursePrediction = null
       } else {
         state.heldPosition = null
-        promotePreviewToCourse(from, state, requestId, now)
+        advanceActionCoursePrediction(from, course, now)
+        state.coursePrediction = course
       }
     }
     state.linearPreview = null
@@ -592,7 +683,7 @@ export function preserveAnimationAttributes(from, to, now = performance.now()) {
   state.offset = null
   state.corrections.clear()
   state.coursePrediction = null
-  state.courseId = null
+  state.actionCourseId = null
   state.lastSpeedMagnitude = 0
 
   for (const attribute of attributes) {
@@ -638,6 +729,9 @@ export function preserveAnimationAttributes(from, to, now = performance.now()) {
 export function logicalPosition(element, now = performance.now()) {
   if (typeof element?.getAttribute !== "function") return null
   const state = elementStates.get(element)
+  if (state?.actionCourse && !hasPendingStopPreview(state)) {
+    return sampleActionCourseForElement(element, state.actionCourse, now).position
+  }
   if (!state) {
     const attributes = [...attributeList(element, "lush-extrapolate")].slice(0, 2)
     const values = attributes.map(attribute => parseNumbers(element.getAttribute(attribute)))
@@ -646,24 +740,9 @@ export function logicalPosition(element, now = performance.now()) {
       : null
   }
 
-  const prediction = state.linearPreview ? null : state.coursePrediction
-  if (prediction?.attributes.length === 2) {
-    const elapsedMs = Math.max(0, now - prediction.lastRenderedAt)
-    return prediction.attributes.map((attribute, index) => applyAttributeBounds(
-      element,
-      attribute,
-      [prediction.position[index] + prediction.velocity[index] * elapsedMs / 1000],
-    )[0])
-  }
-
-  const preview = state.linearPreview
-  if (preview?.attributes.length === 2) {
-    const elapsedMs = Math.min(Math.max(0, now - preview.startedAt), preview.limitMs)
-    return preview.attributes.map((attribute, index) => applyAttributeBounds(
-      element,
-      attribute,
-      [preview.origin[index] + preview.velocity[index] * elapsedMs / 1000],
-    )[0])
+  const course = state.linearPreview ?? state.coursePrediction
+  if (course?.attributes.length === 2) {
+    return evaluateActionCourse(element, course, now, course.limitMs).position
   }
 
   if (state.heldPosition) return [...state.heldPosition.position]
@@ -679,23 +758,12 @@ export function logicalPosition(element, now = performance.now()) {
 export function logicalMotion(element, now = performance.now()) {
   if (typeof element?.getAttribute !== "function") return null
   const state = elementStates.get(element)
-  const prediction = state?.linearPreview ? null : state?.coursePrediction
-  const preview = state?.linearPreview
-  const attributes = prediction?.attributes ?? preview?.attributes
-  if (attributes?.length === 2) {
-    const origin = prediction?.position ?? preview.origin
-    const velocity = prediction?.velocity ?? preview.velocity
-    const elapsedMs = prediction
-      ? Math.max(0, now - prediction.lastRenderedAt)
-      : Math.min(Math.max(0, now - preview.startedAt), preview.limitMs)
-    const advanced = attributes.map((attribute, index) => advanceScalarPx(
-      element, attribute, origin[index], velocity[index], elapsedMs,
-    ))
-    return {
-      position: advanced.map(value => value.positionPx),
-      velocity: advanced.map(value => value.velocityPxPerSecond),
-    }
+  if (state?.actionCourse && !hasPendingStopPreview(state)) {
+    const {position, velocity} = sampleActionCourseForElement(element, state.actionCourse, now)
+    return {position, velocity}
   }
+  const course = state?.linearPreview ?? state?.coursePrediction
+  if (course?.attributes.length === 2) return evaluateActionCourse(element, course, now, course.limitMs)
 
   const position = logicalPosition(element, now)
   if (!position) return null
@@ -734,18 +802,16 @@ export function previewLinearAction(element, requestId, velocityPxPerSecond, now
   if (positionAttributes.length < 2 || velocityAttributes.length < 2) return false
 
   const attributes = positionAttributes.slice(0, 2)
-  const origin = attributes.map(attribute => parseNumbers(element.getAttribute(attribute)))
+  const state = ensureState(element)
+  const origin = state.actionCourse
+    ? sampleActionCourseForElement(element, state.actionCourse, now).position.map(value => [value])
+    : attributes.map(attribute => parseNumbers(element.getAttribute(attribute)))
   if (origin.some(value => !value || value.length !== 1)) return false
 
-  const state = ensureState(element)
   const isClientResponsive = clientResponsive(element)
   state.linearPreview = {
-    requestId,
-    attributes,
-    origin: origin.map(value => value[0]),
+    ...linearActionCourse(requestId, attributes, origin.map(value => value[0]), [...velocityPxPerSecond], now),
     original: attributes.map(attribute => element.getAttribute(attribute)),
-    velocity: [...velocityPxPerSecond],
-    startedAt: now,
     limitMs: numericOption(
       element,
       "lush-reconcile-preview-limit",
@@ -759,7 +825,7 @@ export function previewLinearAction(element, requestId, velocityPxPerSecond, now
 /** Complete a preview; accepted actions wait for a animation snapshot handoff. */
 export function resolveLinearActionPreview(element, requestId, accepted = false) {
   const state = elementStates.get(element)
-  if (!state || state.linearPreview?.requestId !== requestId) return false
+  if (!state || state.linearPreview?.id !== requestId) return false
 
   if (accepted) return true
 

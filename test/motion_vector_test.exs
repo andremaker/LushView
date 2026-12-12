@@ -43,7 +43,7 @@ defmodule LushView.MotionVectorTest do
     script = Path.join(__DIR__, "browser/lush_renderer.mjs")
     {output, status} = System.cmd(node, [script], stderr_to_stdout: true)
     assert status == 0, output
-    assert output =~ "bounded extrapolation and vector parity checks passed"
+    assert output =~ "vector parity checks passed"
   end
 
   defp assert_vector_close(actual, expected, message) do

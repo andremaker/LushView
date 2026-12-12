@@ -7,14 +7,26 @@ import {
   preserveAnimationAttributes,
   previewLinearAction,
   resolveLinearActionPreview,
+  registerActionCourse,
   estimateServerClockOffset,
   setServerClockOffset,
 } from "../../priv/static/assets/js/lush_renderer.js"
 
 const parityFixtures = JSON.parse(await readFile(new URL("../fixtures/motion_vector_parity.json", import.meta.url), "utf8"))
+const actionCourseFixtures = JSON.parse(await readFile(new URL("../fixtures/action_course_parity.json", import.meta.url), "utf8"))
 let frameCallbacks = []
 let frameId = 0
 for (const fixture of parityFixtures) {
+  const target = harness().element({
+    cx: String(fixture.origin[0]), cy: String(fixture.origin[1]),
+    "lush-extrapolate": "cx cy",
+    "lush-extrapolate-with": "data-vx data-vy",
+    "lush-reconcile-preview-limit": String(fixture.maximum_ms),
+  })
+  assert.ok(previewLinearAction(target, fixture.name, fixture.velocity, 0))
+  assert.deepEqual(logicalMotion(target, fixture.elapsed_ms).position, fixture.expected, fixture.name)
+  resolveLinearActionPreview(target, fixture.name, false)
+
   const actual = extrapolateVectorPx(fixture.origin, fixture.velocity, fixture.elapsed_ms, fixture.maximum_ms)
   assert.equal(actual.length, fixture.expected.length, fixture.name)
   actual.forEach((coordinate, index) => {
@@ -580,6 +592,88 @@ const animation = {
   assert.equal(synchronized.getAttribute("cx"), "20", "scoped clock projects a sample through transit")
   assert.equal(arrivalBased.getAttribute("cx"), "10", "another root keeps its own arrival-time estimate")
   setServerClockOffset(null, scope)
+}
+
+for (const fixture of actionCourseFixtures) {
+  const test = harness()
+  const element = test.element({cx: String(fixture.action_course.origin[0]), cy: String(fixture.action_course.origin[1]), "lush-extrapolate": "cx cy"})
+  let position = fixture.action_course.origin
+  const actions = fixture.action_course.actions.map(action => {
+    if (action.to) {
+      const leg = {
+        from: position,
+        to: action.to,
+        durationMs: action.duration_ms,
+        rampMs: action.ramp_ms ?? 0,
+      }
+      position = action.to
+      return leg
+    }
+    return {at: position, pauseMs: action.pause_ms}
+  })
+  const durationMs = fixture.action_course.actions.reduce((total, action) => total + (action.duration_ms ?? action.pause_ms), 0)
+  assert.equal(registerActionCourse(element, {
+    id: fixture.action_course.id,
+    raw: JSON.stringify(fixture.action_course),
+    startedAt: fixture.action_course.started_at,
+    origin: fixture.action_course.origin,
+    endpoint: position,
+    repeat: fixture.action_course.repeat,
+    actions,
+    durationMs,
+    attributes: ["cx", "cy"],
+  }, 0), true)
+
+  for (const sample of fixture.samples) {
+    const motion = logicalMotion(element, sample.at)
+    motion.position.forEach((coordinate, index) => {
+      assert.ok(Math.abs(coordinate - sample.position[index]) < 1e-9, `${fixture.name} position at ${sample.at}`)
+    })
+    motion.velocity.forEach((coordinate, index) => {
+      assert.ok(Math.abs(coordinate - sample.velocity[index]) < 1e-9, `${fixture.name} velocity at ${sample.at}`)
+    })
+    test.frame(sample.at)
+    element.getAttribute("cx")
+    ;["cx", "cy"].forEach((attribute, index) => {
+      assert.ok(Math.abs(Number(element.getAttribute(attribute)) - sample.position[index]) < 1e-4,
+        `${fixture.name} rendered ${attribute} at ${sample.at}`)
+    })
+  }
+  registerActionCourse(element, null)
+}
+
+{
+  const test = harness()
+  const element = test.element({
+    cx: "0",
+    cy: "0",
+    "lush-extrapolate": "cx cy",
+    "lush-extrapolate-with": "data-vx data-vy",
+  })
+  registerActionCourse(element, {
+    id: "removable-course",
+    raw: "removable-course",
+    startedAt: 1000,
+    origin: [0, 0],
+    endpoint: [0, 0],
+    repeat: true,
+    durationMs: 1000,
+    attributes: ["cx", "cy"],
+    actions: [{from: [0, 0], to: [100, 0], durationMs: 1000, rampMs: 0}],
+  }, 0)
+  assert.equal(previewLinearAction(element, "course-stop", [0, 0], 1100), true)
+  test.frame(1120)
+  assert.equal(element.getAttribute("cx"), "10", "stop preview freezes course position immediately")
+  assert.deepEqual(logicalMotion(element, 1200), {position: [10, 0], velocity: [0, 0]},
+    "logical position also reports the local stop preview")
+  assert.equal(resolveLinearActionPreview(element, "course-stop", false), true)
+  test.frame(1200)
+  assert.equal(element.getAttribute("cx"), "20", "rejecting stop resumes the course from its absolute timeline")
+
+  assert.equal(previewLinearAction(element, "course-stop-accepted", [0, 0], 1200), true)
+  registerActionCourse(element, null)
+  test.frame(1300)
+  assert.equal(element.getAttribute("cx"), "20", "removing a course transfers the pair to its pending stop preview")
 }
 
 console.log("LiveView animation rendering, bounded extrapolation, and vector parity checks passed")

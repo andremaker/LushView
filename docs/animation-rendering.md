@@ -84,10 +84,10 @@ The mode defaults to a 0 ms presentation buffer, a 350 ms correction duration,
 a 1500 ms local-preview limit, and a 500 ms snap window. Values remain
 configurable on the element:
 
-- `lush-buffer` is milliseconds. Set it to `0` to follow the current course
+- `lush-buffer` is milliseconds. Set it to `0` to follow the current action course
 without the ordinary 80 ms display delay.
 - `lush-reconcile-duration` is milliseconds. It controls
-correction when a course ends or changes.
+correction when an action course ends or changes.
 - `lush-reconcile-preview-limit` is milliseconds. It bounds
 local projection while a request waits for a matching render. Declared
 `lush-bounds` also clamp every preview frame.
@@ -108,10 +108,10 @@ threshold is 90 px.
 
 A target's `data-lush-action-id` acknowledges an action request; it does not
 transfer position ownership. The browser keeps a logical position and velocity
-separate from the rendered attributes. It compares that client course with the
-server course projected from each timestamp, regardless of whether a sample's
+separate from the rendered attributes. It compares that client action course with the
+server action course projected from each timestamp, regardless of whether a sample's
 action ID matches, is old, or is missing. Samples within the configured snap
-distance do not restart or pull the client course. A gap over the threshold
+distance do not restart or pull the client action course. A gap over the threshold
 updates the client position to the timestamp-projected server position; the
 action ID itself never causes a snap. Stop samples keep the stopped logical
 position until the same threshold is exceeded. An explicit rejected action
@@ -120,18 +120,18 @@ the current position and ends local velocity; matching IDs acknowledge a
 request without extending that deadline. These client-side divergence checks
 are the only snap decisions; the server does not send a position correction.
 
-## Future course contract
+## Future action course contract
 
-A course may carry a `forced` flag. When the client receives a forced course,
-it invalidates the previous logical course regardless of the reconciliation
-threshold and adopts the new course. When the server rejects an input, it sends
-a new course with the `forced` flag, invalidating the course created from that
-input. Course invalidation and position
+An action course may carry a `forced` flag. When the client receives a forced action course,
+it invalidates the previous logical action course regardless of the reconciliation
+threshold and adopts the new action course. When the server rejects an input, it sends
+a new action course with the `forced` flag, invalidating the action course created from that
+input. Action course invalidation and position
 reconciliation are separate decisions: the forced flag does not itself require
-a position snap. Ordinary course identifiers alone do not force invalidation or
+a position snap. Ordinary action course identifiers alone do not force invalidation or
 a snap.
 
-This behavior is a specification for the future course implementation. The
+This behavior is a specification for the future action course implementation. The
 current action handler and renderer do not implement the `forced` flag.
 
 The action request includes the target's current logical position, its client
@@ -176,7 +176,7 @@ shared pixel motion calculation until a matching sample, rejection, or timeout
 resolves it.
 
 The deterministic browser harness verifies shared vector fixtures, bounded
-prediction, a 400 ms delayed start, same-course samples, an accepted
+prediction, a 400 ms delayed start, samples from the same action course, an accepted
 stop, repeated stop samples through the original 350 ms correction deadline,
 rejected-stop resumption, and a 622 px divergence that exceeds the 270 px
 configured threshold and snaps. These checks exercise timestamp projection and

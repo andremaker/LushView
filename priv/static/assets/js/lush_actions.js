@@ -1,9 +1,74 @@
-import {estimateServerClockOffset, logicalBounds, logicalPosition, setServerClockOffset} from "./lush_renderer.js"
+import {
+  estimateServerClockOffset,
+  logicalBounds,
+  logicalPosition,
+  registerActionCourse,
+  setServerClockOffset,
+} from "./lush_renderer.js"
 
 const ACTION_EVENT = "lush:action"
 const PREVIEW_TIMEOUT_MS = 10_000
 let nextRequestId = 1
 const rootCleanups = new WeakMap()
+const ACTION_COURSE_ATTRIBUTE = "data-lush-action-course"
+
+function actionCourseAttributes(element) {
+  return (element?.getAttribute?.("lush-extrapolate") || "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+}
+
+function parseActionCourse(element) {
+  const raw = element?.getAttribute?.(ACTION_COURSE_ATTRIBUTE)
+  if (!raw) return null
+
+  try {
+    const course = JSON.parse(raw)
+    const attributes = actionCourseAttributes(element)
+    if (!course || typeof course.id !== "string" || !course.id ||
+        !Number.isFinite(course.started_at) || !Array.isArray(course.origin) ||
+        course.origin.length !== 2 || !course.origin.every(Number.isFinite) ||
+        typeof course.repeat !== "boolean" || attributes.length !== 2 || !Array.isArray(course.actions) ||
+        course.actions.length === 0) return null
+
+    const actions = []
+    let position = course.origin
+    let durationMs = 0
+    for (const action of course.actions) {
+      if (action && Array.isArray(action.to) && action.to.length === 2 &&
+          action.to.every(Number.isFinite) && Number.isFinite(action.duration_ms) && action.duration_ms > 0) {
+        const rampMs = action.ramp_ms === undefined ? 0 : action.ramp_ms
+        if (!Number.isFinite(rampMs) || rampMs < 0 || rampMs > action.duration_ms / 2) return null
+        actions.push({from: position, to: action.to, durationMs: action.duration_ms, rampMs})
+        position = action.to
+        durationMs += action.duration_ms
+      } else if (action && Number.isFinite(action.pause_ms) && action.pause_ms > 0) {
+        actions.push({pauseMs: action.pause_ms, at: position})
+        durationMs += action.pause_ms
+      } else {
+        return null
+      }
+    }
+
+    if (durationMs <= 0 || (course.repeat && position.some((coordinate, index) => Math.abs(coordinate - course.origin[index]) > 1e-6))) {
+      return null
+    }
+    return {
+      id: course.id,
+      startedAt: course.started_at,
+      repeat: course.repeat,
+      origin: [...course.origin],
+      actions,
+      durationMs,
+      attributes,
+      raw,
+    }
+  } catch (_error) {
+    return null
+  }
+}
 
 function actionControl(event, root) {
   const path = event.composedPath?.() || []
@@ -100,6 +165,48 @@ export function createLushActionsHook({
       let clockSyncStarted = false
       let clockSyncTimer = null
       let estimatedOneWayMs = 0
+      const courses = new Map()
+
+      function actionCourseElements() {
+        const elements = [...(root.querySelectorAll?.(`[${ACTION_COURSE_ATTRIBUTE}]`) || [])]
+        if (root.getAttribute?.(ACTION_COURSE_ATTRIBUTE) !== null) elements.unshift(root)
+        return elements
+      }
+
+      function hasActionCourses() {
+        return actionCourseElements().some(element => element.getAttribute(ACTION_COURSE_ATTRIBUTE))
+      }
+
+      function discoverActionCourses() {
+        const elements = actionCourseElements()
+        const liveElements = new Set(elements)
+        for (const element of courses.keys()) {
+          if (!liveElements.has(element) || element.isConnected === false) {
+            registerActionCourse(element, null)
+            courses.delete(element)
+          }
+        }
+
+        for (const element of elements) {
+          const raw = element.getAttribute(ACTION_COURSE_ATTRIBUTE)
+          if (!raw) {
+            if (courses.has(element)) registerActionCourse(element, null)
+            courses.delete(element)
+            continue
+          }
+          const parsed = parseActionCourse(element)
+          if (!parsed) {
+            if (courses.has(element)) registerActionCourse(element, null)
+            courses.delete(element)
+            continue
+          }
+          const timestampRaw = element.getAttribute?.("data-lush-timestamp") ?? root.getAttribute?.("data-lush-timestamp")
+          const timestamp = timestampRaw === null ? parsed.startedAt : Number(timestampRaw)
+          const fallbackOffset = Number.isFinite(timestamp) ? timestamp - performance.now() : parsed.startedAt - performance.now()
+          registerActionCourse(element, parsed, fallbackOffset)
+          courses.set(element, parsed)
+        }
+      }
 
       function finish(id, accepted) {
         const request = pending.get(id)
@@ -120,7 +227,7 @@ export function createLushActionsHook({
 
       function syncClock() {
         if (destroyed || typeof hook.pushEvent !== "function" ||
-            !root.querySelector?.('[lush-reconcile-mode="client-responsive"]')) return
+            (!root.querySelector?.('[lush-reconcile-mode="client-responsive"]') && !hasActionCourses())) return
         clockSyncStarted = true
         clearTimeout(clockSyncTimer)
         const generation = ++clockSyncGeneration
@@ -161,6 +268,8 @@ export function createLushActionsHook({
         destroyed = true
         clockSyncGeneration++
         clearTimeout(clockSyncTimer)
+        for (const element of courses.keys()) registerActionCourse(element, null)
+        courses.clear()
         setServerClockOffset(null, clockScope)
         if (root.__lushPositionTiming === getPositionTiming) delete root.__lushPositionTiming
         if (root.__lushClockScope === clockScope) delete root.__lushClockScope
@@ -233,15 +342,17 @@ export function createLushActionsHook({
         }
       }
 
-      this._lushActions = {cleanup, syncClock, needsClockSync: () => !clockSyncStarted}
+      this._lushActions = {cleanup, syncClock, discoverActionCourses, needsClockSync: () => !clockSyncStarted}
       root.__lushPositionTiming = getPositionTiming
       rootCleanups.set(root, cleanup)
       root.addEventListener("click", onClick)
+      discoverActionCourses()
       syncClock()
       root.addEventListener("lush:action:handoff", onHandoff)
     },
 
     updated() {
+      this._lushActions?.discoverActionCourses()
       if (this._lushActions?.needsClockSync()) this._lushActions.syncClock()
     },
 

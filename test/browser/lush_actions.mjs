@@ -7,6 +7,8 @@ function element(id, attributes = {}, parentElement = null) {
     parentElement,
     attrs: new Map(Object.entries(attributes)),
     getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null },
+    setAttribute(name, value) { this.attrs.set(name, String(value)) },
+    removeAttribute(name) { this.attrs.delete(name) },
     closest(selector) {
       let current = this
       while (current) {
@@ -38,7 +40,11 @@ function rootWith(control, target) {
       }
       return false
     },
-    querySelectorAll() { return [target] },
+    querySelectorAll(selector) {
+      if (selector === "[data-lush-action-course]") return target.getAttribute("data-lush-action-course") ? [target] : []
+      return [target]
+    },
+    querySelector() { return null },
     click(event) { listeners.get("click")(event) },
     handoff(id) { listeners.get("lush:action:handoff")({detail: {id}}) },
     listeners,
@@ -145,5 +151,55 @@ root.click({
 lifecycle.destroyed.call(hook)
 assert.equal(resolutions.length, 2, "hook teardown clears any outstanding preview")
 assert.equal(root.listeners.size, 0)
+
+{
+  let frameCallback
+  let frameId = 0
+  globalThis.requestAnimationFrame = callback => { frameCallback = callback; return ++frameId }
+  globalThis.cancelAnimationFrame = () => { frameCallback = null }
+  const actionCourseTarget = element("orb", {
+    cx: "0",
+    cy: "0",
+    "lush-extrapolate": "cx cy",
+    "data-lush-timestamp": "5000",
+    "data-lush-action-course": JSON.stringify({
+      id: "mount-course",
+      started_at: 5000,
+      origin: [0, 0],
+      actions: [{to: [100, 0], duration_ms: 1000}],
+      repeat: false,
+    }),
+  })
+  actionCourseTarget.isConnected = true
+  const actionCourseRoot = rootWith(control, actionCourseTarget)
+  const actionCourseEvents = []
+  const actionCourseHook = {
+    el: actionCourseRoot,
+    pushEvent(name, payload, callback) {
+      actionCourseEvents.push({name, payload})
+      callback?.({server_time_ms: 5000})
+    },
+  }
+  const actionCourseLifecycle = createLushActionsHook({
+    previewLinearAction() { return false },
+    resolveLinearActionPreview() {},
+  })
+  actionCourseLifecycle.mounted.call(actionCourseHook)
+  assert.equal(actionCourseEvents[0]?.name, "lush:clock_ping", "course-only mounts synchronize the server clock")
+  assert.ok(frameCallback, "initial mount registers the course before any LiveView update")
+  const mountedAt = performance.now()
+  frameCallback(mountedAt)
+  assert.ok(Number(actionCourseTarget.getAttribute("cx")) < 0.1, "course begins at its declared origin on initial mount")
+
+  actionCourseTarget.setAttribute("cx", "5")
+  actionCourseTarget.setAttribute("cy", "5")
+  actionCourseLifecycle.updated.call(actionCourseHook)
+  const nextFrame = frameCallback
+  assert.ok(nextFrame, "same-ID updates reschedule a declared course")
+  nextFrame(mountedAt + 500)
+  assert.ok(Math.abs(Number(actionCourseTarget.getAttribute("cx")) - 50) < 0.1,
+    "course retains coordinate ownership through ordinary patches")
+  actionCourseLifecycle.destroyed.call(actionCourseHook)
+}
 
 console.log("Lush action delegation, payload, rejection, and cleanup checks passed")
