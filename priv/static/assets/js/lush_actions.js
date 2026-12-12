@@ -1,4 +1,4 @@
-import {estimateServerClockOffset, setServerClockOffset} from "./liveview_temporal.js"
+import {estimateServerClockOffset, setServerClockOffset} from "./lush_renderer.js"
 
 const ACTION_EVENT = "lush:action"
 const PREVIEW_TIMEOUT_MS = 10_000

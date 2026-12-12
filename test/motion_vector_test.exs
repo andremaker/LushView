@@ -1,15 +1,15 @@
-defmodule LushView.TemporalVectorTest do
+defmodule LushView.MotionVectorTest do
   use ExUnit.Case, async: true
 
-  alias LushView.TemporalVector
+  alias LushView.MotionVector
 
   test "BEAM vector projection matches the shared pixel fixtures" do
-    Path.join(__DIR__, "fixtures/temporal_vector_parity.json")
+    Path.join(__DIR__, "fixtures/motion_vector_parity.json")
     |> File.read!()
     |> JSON.decode!()
     |> Enum.each(fn fixture ->
       actual =
-        TemporalVector.project_px(
+        MotionVector.project_px(
           fixture["origin"],
           fixture["velocity"],
           fixture["elapsed_ms"],
@@ -21,12 +21,12 @@ defmodule LushView.TemporalVectorTest do
   end
 
   test "horizontal motion reflects at the shared pixel walls" do
-    Path.join(__DIR__, "fixtures/temporal_bounce_parity.json")
+    Path.join(__DIR__, "fixtures/motion_bounce_parity.json")
     |> File.read!()
     |> JSON.decode!()
     |> Enum.each(fn fixture ->
       {actual_x, actual_velocity} =
-        TemporalVector.advance_horizontal_px(
+        MotionVector.advance_horizontal_px(
           fixture["origin_x_px"],
           fixture["velocity_x_px_per_second"],
           fixture["elapsed_ms"],
@@ -49,7 +49,7 @@ defmodule LushView.TemporalVectorTest do
     node = System.find_executable("node")
     assert node, "Node.js is required for the browser runtime regression harness"
 
-    script = Path.join(__DIR__, "browser/liveview_temporal.mjs")
+    script = Path.join(__DIR__, "browser/lush_renderer.mjs")
     {output, status} = System.cmd(node, [script], stderr_to_stdout: true)
     assert status == 0, output
     assert output =~ "reflected wall prediction, and vector parity checks passed"

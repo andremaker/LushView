@@ -87,7 +87,7 @@ export function extrapolateVectorPx(originPx, velocityPxPerSecond, elapsedMs, ma
 }
 
 // Keep the operation order and wall-crossing rule aligned with
-// LushView.TemporalVector.advance_horizontal_px/5.
+// LushView.MotionVector.advance_horizontal_px/5.
 export function advanceHorizontalPx(positionPx, velocityPxPerSecond, elapsedMs, minimumPx, maximumPx) {
   let position = positionPx
   let velocity = velocityPxPerSecond

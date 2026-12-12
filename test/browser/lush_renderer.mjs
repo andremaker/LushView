@@ -8,9 +8,9 @@ import {
   resolveLinearActionPreview,
   estimateServerClockOffset,
   setServerClockOffset,
-} from "../../priv/static/assets/js/liveview_temporal.js"
+} from "../../priv/static/assets/js/lush_renderer.js"
 
-const parityFixtures = JSON.parse(await readFile(new URL("../fixtures/temporal_vector_parity.json", import.meta.url), "utf8"))
+const parityFixtures = JSON.parse(await readFile(new URL("../fixtures/motion_vector_parity.json", import.meta.url), "utf8"))
 let frameCallbacks = []
 let frameId = 0
 for (const fixture of parityFixtures) {
@@ -21,7 +21,7 @@ for (const fixture of parityFixtures) {
   })
 }
 
-const bounceFixtures = JSON.parse(await readFile(new URL("../fixtures/temporal_bounce_parity.json", import.meta.url), "utf8"))
+const bounceFixtures = JSON.parse(await readFile(new URL("../fixtures/motion_bounce_parity.json", import.meta.url), "utf8"))
 for (const fixture of bounceFixtures) {
   const actual = advanceHorizontalPx(
     fixture.origin_x_px,

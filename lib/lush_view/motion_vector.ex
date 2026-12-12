@@ -1,4 +1,4 @@
-defmodule LushView.TemporalVector do
+defmodule LushView.MotionVector do
   @moduledoc """
   Pixel-vector projection and horizontal reflection helpers for timestamped motion.
 
