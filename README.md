@@ -6,6 +6,67 @@ with the backend according to the reconciliation mode you choose. Animations
 can respond immediately to an action while LiveView continues to update the
 underlying state.
 
+## Renderer-independent movement API
+
+The JavaScript runtime in `priv/static/assets/js/lush_movement.js` can be
+used without a DOM or animation renderer. `createMovement(options)` creates an
+independent two-axis movement timeline. Give it an initial `position`, optional
+`velocity` (pixels per second), and optional per-axis `bounds` as
+`[[minX, maxX], [minY, maxY]]`. `mode: "client-responsive"` enables immediate
+local previews and responsive reconciliation. Options such as `baseSpeed`,
+`bufferMs`, `maxExtrapolationMs`, `correctionDurationMs`, `previewLimitMs`,
+`snapWindowMs`, and `snapThreshold` tune its behavior.
+
+Feed server samples to `receive(sample, now)`. A sample contains `position`,
+`velocity`, and a server monotonic `timestamp`. Use `id` to match a local
+preview and `course` to set a timestamped action course. Pass `course: null`
+to clear it. Calling `frame(now)` returns `{values, active}`. The `values` map holds
+numeric arrays by axis name, and `active` indicates whether the timeline still needs
+sampling. `sample(now)` returns copied position and velocity arrays. All `now`
+arguments are client monotonic milliseconds. Server sample timestamps use the
+server's monotonic clock.
+
+```js
+import {
+  createMovement,
+  estimateServerClockOffset,
+} from "lush_view/priv/static/assets/js/lush_movement.js"
+
+const movement = createMovement({
+  position: [80, 40],
+  bounds: [[0, 240], [0, 120]],
+  mode: "client-responsive",
+  baseSpeed: 120,
+})
+
+function onClockReply(sentAt, serverTime) {
+  const receivedAt = performance.now()
+  const offset = estimateServerClockOffset(sentAt, receivedAt, serverTime)
+  if (offset !== null) movement.setClockOffset(offset, receivedAt)
+}
+
+movement.preview("move-1", [120, 0], performance.now())
+
+function onServerSample(sample) {
+  movement.receive(sample, performance.now())
+}
+
+// Call from your renderer's frame loop.
+function draw(ctx, now) {
+  const {position: [x, y]} = movement.sample(now)
+  ctx.fillRect(x, y, 10, 10)
+}
+```
+
+`preview(id, velocity, now, baseSpeed)` starts a local linear prediction.
+`resolve(id, accepted)` clears it when the request is rejected. `setCourse(course, now)`
+accepts the server's action course object or its JSON string.
+`estimateServerClockOffset(sentAt, receivedAt, serverTime)` estimates the
+server-minus-client clock offset from a ping midpoint, and
+`extrapolateVectorPx(origin, velocity, elapsedMs, maximumMs)` is a standalone
+bounded-time vector extrapolation helper. The existing DOM adapter continues
+to use this same movement API for attribute rendering.
+
 ## Keyboard vectors
 
 `createLushKeyboardVectorsHook()` adds held-key directional input to a LiveView

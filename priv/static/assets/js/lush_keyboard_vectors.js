@@ -15,17 +15,6 @@ function ignoredTarget(target) {
     target?.isContentEditable
 }
 
-function reportedPosition(target) {
-  const logical = logicalPosition(target)
-  if (logical) return logical
-  const attributes = (target?.getAttribute?.("lush-extrapolate") || "").trim().split(/\s+/).filter(Boolean)
-  if (attributes.length !== 2) return null
-  const values = attributes.map(attribute => target.getAttribute(attribute))
-  if (values.some(value => value === null)) return null
-  const position = values.map(Number)
-  return position.every(Number.isFinite) ? position : null
-}
-
 function reconciliationWindow(target) {
   const value = target?.getAttribute?.("lush-reconcile-snap-window-ms")
   if (value === null || value === undefined || value === "") return null
@@ -130,8 +119,8 @@ export function createLushKeyboardVectorsHook({
         latestActionId = id
         acceptedAction = null
         const element = targetElement()
-        const position = reportedPosition(element)
         const positionTimestampMs = performance.now()
+        const position = logicalPosition(element, positionTimestampMs)
         const positionTiming = root.__lushPositionTiming?.() || {position_age_ms: 0}
         const reconciliationWindowMs = reconciliationWindow(element)
         const reconciliationModeValue = reconciliationMode(element)
@@ -150,11 +139,12 @@ export function createLushKeyboardVectorsHook({
           ...(reconciliationModeValue ? {reconciliation_mode: reconciliationModeValue} : {}),
         }
         emitMovementTelemetry(element, "sent", ACTION_EVENT, payload)
+        // Sample the outgoing prediction before retiring its pending request.
+        const previewed = Boolean(element && previewLinearAction?.(element, id, vector, positionTimestampMs, speedPxPerSecond))
         for (const [previousId, previousElement] of pendingPreviews) {
           resolveLinearActionPreview?.(previousElement, previousId, false)
         }
         pendingPreviews.clear()
-        const previewed = Boolean(element && previewLinearAction?.(element, id, vector, positionTimestampMs, speedPxPerSecond))
         if (previewed) pendingPreviews.set(id, element)
         try {
           this.pushEvent(ACTION_EVENT, payload, reply => {

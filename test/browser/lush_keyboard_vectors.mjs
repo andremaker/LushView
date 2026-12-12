@@ -1,4 +1,6 @@
 import assert from "node:assert/strict"
+import {mock} from "node:test"
+import {logicalMotion, previewLinearAction, resolveLinearActionPreview} from "../../priv/static/assets/js/lush_renderer.js"
 import {createLushKeyboardVectorsHook} from "../../priv/static/assets/js/lush_keyboard_vectors.js"
 
 const documentListeners = new Map()
@@ -169,5 +171,25 @@ assert.throws(
   /positive base speed/,
   "keyboard movement cannot fall back to an implicit speed",
 )
+
+{
+  const clock = mock.method(performance, "now", () => 1000)
+  globalThis.requestAnimationFrame = () => 1
+  target.setAttribute = (name, value) => targetAttributes.set(name, value)
+  const runtime = createLushKeyboardVectorsHook({previewLinearAction, resolveLinearActionPreview})
+  runtime.mounted.call(hook)
+  try {
+    key("keydown", "ArrowRight")
+    clock.mock.mockImplementation(() => 1100)
+    target.setAttribute("cx", "999")
+    key("keyup", "ArrowRight")
+    assert.deepEqual(events.at(-1).payload.position, [58, 150])
+    assert.deepEqual(logicalMotion(target, 1500).position, [58, 150],
+      "release before the first frame and acknowledgement preserves the logical endpoint")
+  } finally {
+    runtime.destroyed.call(hook)
+    clock.mock.restore()
+  }
+}
 
 console.log("Keyboard vectors, local previews, release handling, and missing-target isolation passed")

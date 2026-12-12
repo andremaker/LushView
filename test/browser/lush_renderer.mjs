@@ -101,6 +101,20 @@ const animation = {
 
 {
   const test = harness()
+  const attrs = {...animation, cx: "10", cy: "0", "lush-duration": "100"}
+  const target = test.element(attrs)
+  preserveAnimationAttributes(target, test.element({...attrs, cx: "30"}), 0)
+  target.setAttribute("cx", "900")
+  assert.equal(logicalMotion(target, 50).position[0], 20)
+  preserveAnimationAttributes(target, test.element({...attrs, cx: "50"}), 50)
+  test.frame(100)
+  assert.equal(target.getAttribute("cx"), "35", "retargeting uses the logical interpolated position")
+  test.frame(150)
+  assert.equal(logicalMotion(target, 200).position[0], 50)
+}
+
+{
+  const test = harness()
   const responsive = {
     "lush-interpolate": "cx cy",
     "lush-extrapolate": "cx cy",

@@ -1,3 +1,4 @@
+import {parseActionCourse} from "./lush_movement.js"
 import {
   estimateServerClockOffset,
   logicalBounds,
@@ -18,56 +19,6 @@ function actionCourseAttributes(element) {
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
-}
-
-function parseActionCourse(element) {
-  const raw = element?.getAttribute?.(ACTION_COURSE_ATTRIBUTE)
-  if (!raw) return null
-
-  try {
-    const course = JSON.parse(raw)
-    const attributes = actionCourseAttributes(element)
-    if (!course || typeof course.id !== "string" || !course.id ||
-        !Number.isFinite(course.started_at) || !Array.isArray(course.origin) ||
-        course.origin.length !== 2 || !course.origin.every(Number.isFinite) ||
-        typeof course.repeat !== "boolean" || attributes.length !== 2 || !Array.isArray(course.actions) ||
-        course.actions.length === 0) return null
-
-    const actions = []
-    let position = course.origin
-    let durationMs = 0
-    for (const action of course.actions) {
-      if (action && Array.isArray(action.to) && action.to.length === 2 &&
-          action.to.every(Number.isFinite) && Number.isFinite(action.duration_ms) && action.duration_ms > 0) {
-        const rampMs = action.ramp_ms === undefined ? 0 : action.ramp_ms
-        if (!Number.isFinite(rampMs) || rampMs < 0 || rampMs > action.duration_ms / 2) return null
-        actions.push({from: position, to: action.to, durationMs: action.duration_ms, rampMs})
-        position = action.to
-        durationMs += action.duration_ms
-      } else if (action && Number.isFinite(action.pause_ms) && action.pause_ms > 0) {
-        actions.push({pauseMs: action.pause_ms, at: position})
-        durationMs += action.pause_ms
-      } else {
-        return null
-      }
-    }
-
-    if (durationMs <= 0 || (course.repeat && position.some((coordinate, index) => Math.abs(coordinate - course.origin[index]) > 1e-6))) {
-      return null
-    }
-    return {
-      id: course.id,
-      startedAt: course.started_at,
-      repeat: course.repeat,
-      origin: [...course.origin],
-      actions,
-      durationMs,
-      attributes,
-      raw,
-    }
-  } catch (_error) {
-    return null
-  }
 }
 
 function actionControl(event, root) {
@@ -91,17 +42,6 @@ function parseVelocity(control) {
   if (parts.length !== 2 || parts.some(part => part === "")) return null
   const velocity = parts.map(Number)
   return velocity.every(Number.isFinite) ? velocity : null
-}
-
-function reportedPosition(target) {
-  const logical = logicalPosition(target)
-  if (logical) return logical
-  const attributes = (target?.getAttribute?.("lush-extrapolate") || "").trim().split(/\s+/).filter(Boolean)
-  if (attributes.length !== 2) return null
-  const values = attributes.map(attribute => target.getAttribute(attribute))
-  if (values.some(value => value === null)) return null
-  const position = values.map(Number)
-  return position.every(Number.isFinite) ? position : null
 }
 
 function reconciliationWindow(target) {
@@ -194,7 +134,7 @@ export function createLushActionsHook({
             courses.delete(element)
             continue
           }
-          const parsed = parseActionCourse(element)
+          const parsed = parseActionCourse(raw, actionCourseAttributes(element))
           if (!parsed) {
             if (courses.has(element)) registerActionCourse(element, null)
             courses.delete(element)
@@ -300,8 +240,8 @@ export function createLushActionsHook({
         const velocity = action === "linear" ? parseVelocity(control) : [0, 0]
         if (!target || !velocity) return
 
-        const position = reportedPosition(target)
         const positionTimestampMs = performance.now()
+        const position = logicalPosition(target, positionTimestampMs)
         const reconciliationWindowMs = reconciliationWindow(target)
         const reconciliationModeValue = reconciliationMode(target)
         const id = requestId()
@@ -312,7 +252,7 @@ export function createLushActionsHook({
             pending.delete(priorId)
           }
         }
-        const previewed = previewLinearAction(target, id, velocity)
+        const previewed = previewLinearAction(target, id, velocity, positionTimestampMs)
         const timer = setTimeout(() => {
           pending.delete(id)
           if (previewed) resolveLinearActionPreview(target, id, false)

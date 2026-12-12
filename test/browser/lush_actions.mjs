@@ -137,7 +137,8 @@ root.click({
 assert.equal(sent[2].payload.action, "stop")
 assert.equal(sent[2].payload.target, "orb")
 assert.equal("velocity" in sent[2].payload, false, "stop payload omits velocity")
-assert.deepEqual(previews[2].slice(1), [sent[2].payload.id, [0, 0]], "stop immediately previews zero velocity")
+assert.deepEqual(previews[2].slice(1), [sent[2].payload.id, [0, 0], sent[2].payload.position_timestamp_ms],
+  "stop previews zero velocity at the reported logical position timestamp")
 reply({id: sent[2].payload.id, accepted: true})
 root.handoff(sent[2].payload.id)
 assert.equal(resolutions.length, 1, "accepted stop hands off through matching target state")
