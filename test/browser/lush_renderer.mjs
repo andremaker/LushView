@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import {readFile} from "node:fs/promises"
 import {
   extrapolateVectorPx,
-  preserveTemporalAttributes,
+  preserveAnimationAttributes,
   previewLinearAction,
   resolveLinearActionPreview,
   estimateServerClockOffset,
@@ -25,11 +25,11 @@ for (const fixture of parityFixtures) {
   const target = test.element({
     cx: "350",
     cy: "150",
-    "phx-extrapolate": "cx cy",
-    "phx-extrapolate-with": "data-vx data-vy",
-    "phx-reconcile-mode": "client-responsive",
-    "phx-reconcile-preview-limit": "1000",
-    "phx-temporal-bounds": "cx:40:360 cy:150:150",
+    "lush-extrapolate": "cx cy",
+    "lush-extrapolate-with": "data-vx data-vy",
+    "lush-reconcile-mode": "client-responsive",
+    "lush-reconcile-preview-limit": "1000",
+    "lush-bounds": "cx:40:360 cy:150:150",
     "data-vx": "0",
     "data-vy": "0",
   })
@@ -71,38 +71,38 @@ function harness() {
   }
 }
 
-const temporal = {
-  "phx-interpolate": "cx cy",
-  "phx-extrapolate": "cx cy",
-  "phx-extrapolate-with": "data-velocity-x-px-per-second data-velocity-y-px-per-second",
-  "phx-temporal-buffer": "80",
-  "phx-temporal-max-extrapolation": "50",
+const animation = {
+  "lush-interpolate": "cx cy",
+  "lush-extrapolate": "cx cy",
+  "lush-extrapolate-with": "data-velocity-x-px-per-second data-velocity-y-px-per-second",
+  "lush-buffer": "80",
+  "lush-max-extrapolation": "50",
 }
 
 {
   const test = harness()
   const responsive = {
-    "phx-interpolate": "cx cy",
-    "phx-extrapolate": "cx cy",
-    "phx-extrapolate-with": "data-vx data-vy",
-    "phx-reconcile": "cx cy",
-    "phx-reconcile-mode": "client-responsive",
-    "phx-reconcile-duration": "350",
-    "phx-reconcile-snap-window-ms": "1500",
-    "phx-reconcile-preview-limit": "1500",
-    "phx-temporal-buffer": "0",
-    "phx-temporal-max-extrapolation": "1500",
-    "phx-temporal-bounds": "cx:40:360 cy:150:150",
+    "lush-interpolate": "cx cy",
+    "lush-extrapolate": "cx cy",
+    "lush-extrapolate-with": "data-vx data-vy",
+    "lush-reconcile": "cx cy",
+    "lush-reconcile-mode": "client-responsive",
+    "lush-reconcile-duration": "350",
+    "lush-reconcile-snap-window-ms": "1500",
+    "lush-reconcile-preview-limit": "1500",
+    "lush-buffer": "0",
+    "lush-max-extrapolation": "1500",
+    "lush-bounds": "cx:40:360 cy:150:150",
     "data-vx": "0",
     "data-vy": "0",
   }
   const target = test.element({id: "responsive-orb", cx: "150", cy: "150", ...responsive})
-  preserveTemporalAttributes(target, test.element({
+  preserveAnimationAttributes(target, test.element({
     id: "responsive-orb",
     cx: "150",
     cy: "150",
     ...responsive,
-    "phx-temporal-time": "1000",
+    "data-lush-timestamp": "1000",
   }), 10_000)
   test.frame(10_000)
 
@@ -111,13 +111,13 @@ const temporal = {
   const predictedPosition = Number(target.getAttribute("cx"))
   assert.equal(predictedPosition, 222, "local movement continues while the first server sample is delayed")
 
-  preserveTemporalAttributes(target, test.element({
+  preserveAnimationAttributes(target, test.element({
     id: "responsive-orb",
     cx: "200",
     cy: "150",
     ...responsive,
     "data-vx": "180",
-    "phx-temporal-time": "1300",
+    "data-lush-timestamp": "1300",
     "data-lush-action-id": "start-late",
   }), 10_400)
   test.frame(10_400)
@@ -125,13 +125,13 @@ const temporal = {
   test.frame(10_500)
   assert.equal(Number(target.getAttribute("cx")), 240, "same-course sample keeps the original predicted path moving")
 
-  preserveTemporalAttributes(target, test.element({
+  preserveAnimationAttributes(target, test.element({
     id: "responsive-orb",
     cx: "218",
     cy: "150",
     ...responsive,
     "data-vx": "180",
-    "phx-temporal-time": "1400",
+    "data-lush-timestamp": "1400",
     "data-lush-action-id": "start-late",
   }), 10_500)
   test.frame(10_500)
@@ -139,13 +139,13 @@ const temporal = {
   test.frame(10_600)
   assert.equal(Number(target.getAttribute("cx")), 258, "continuous samples do not stall predicted motion")
 
-  preserveTemporalAttributes(target, test.element({
+  preserveAnimationAttributes(target, test.element({
     id: "responsive-orb",
     cx: "236",
     cy: "150",
     ...responsive,
     "data-vx": "180",
-    "phx-temporal-time": "1500",
+    "data-lush-timestamp": "1500",
     "data-lush-action-id": "start-late",
   }), 10_600)
   test.frame(10_600)
@@ -154,13 +154,13 @@ const temporal = {
 
   test.frame(11_290)
   assert.equal(Number(target.getAttribute("cx")), 360, "client prediction clamps to the declared limit")
-  preserveTemporalAttributes(target, test.element({
+  preserveAnimationAttributes(target, test.element({
     id: "responsive-orb",
     cx: "360",
     cy: "150",
     ...responsive,
     "data-vx": "180",
-    "phx-temporal-time": "2200",
+    "data-lush-timestamp": "2200",
     "data-lush-action-id": "start-late",
   }), 11_300)
   test.frame(11_300)
@@ -173,38 +173,38 @@ const temporal = {
   test.frame(11_450)
   const frozenPosition = Number(target.getAttribute("cx"))
   assert.equal(frozenPosition, positionAtLimit, "stop preview freezes immediately")
-  preserveTemporalAttributes(target, test.element({
+  preserveAnimationAttributes(target, test.element({
     id: "responsive-orb",
     cx: "351",
     cy: "150",
     ...responsive,
     "data-vx": "0",
-    "phx-temporal-max-extrapolation": "0",
-    "phx-temporal-time": "2250",
+    "lush-max-extrapolation": "0",
+    "data-lush-timestamp": "2250",
     "data-lush-action-id": "stop-late",
   }), 11_450)
   test.frame(11_450)
   assert.equal(Number(target.getAttribute("cx")), frozenPosition, "accepted stop snapshot preserves continuity")
   test.frame(11_550)
-  preserveTemporalAttributes(target, test.element({
+  preserveAnimationAttributes(target, test.element({
     id: "responsive-orb",
     cx: "351",
     cy: "150",
     ...responsive,
     "data-vx": "0",
-    "phx-temporal-max-extrapolation": "0",
-    "phx-temporal-time": "2350",
+    "lush-max-extrapolation": "0",
+    "data-lush-timestamp": "2350",
     "data-lush-action-id": "stop-late",
   }), 11_550)
   test.frame(11_550)
-  preserveTemporalAttributes(target, test.element({
+  preserveAnimationAttributes(target, test.element({
     id: "responsive-orb",
     cx: "351",
     cy: "150",
     ...responsive,
     "data-vx": "0",
-    "phx-temporal-max-extrapolation": "0",
-    "phx-temporal-time": "2450",
+    "lush-max-extrapolation": "0",
+    "data-lush-timestamp": "2450",
     "data-lush-action-id": "stop-late",
   }), 11_650)
   test.frame(11_650)
@@ -214,27 +214,27 @@ const temporal = {
 {
   const test = harness()
   const responsive = {
-    "phx-interpolate": "cx cy",
-    "phx-extrapolate": "cx cy",
-    "phx-extrapolate-with": "data-vx data-vy",
-    "phx-reconcile": "cx cy",
-    "phx-reconcile-mode": "client-responsive",
-    "phx-reconcile-snap-window-ms": "1500",
-    "phx-reconcile-preview-limit": "1500",
-    "phx-temporal-buffer": "0",
-    "phx-temporal-max-extrapolation": "1000",
+    "lush-interpolate": "cx cy",
+    "lush-extrapolate": "cx cy",
+    "lush-extrapolate-with": "data-vx data-vy",
+    "lush-reconcile": "cx cy",
+    "lush-reconcile-mode": "client-responsive",
+    "lush-reconcile-snap-window-ms": "1500",
+    "lush-reconcile-preview-limit": "1500",
+    "lush-buffer": "0",
+    "lush-max-extrapolation": "1000",
     "data-vx": "0",
     "data-vy": "0",
   }
   const target = test.element({id: "stop-rejection", cx: "150", cy: "150", ...responsive})
-  preserveTemporalAttributes(target, test.element({
+  preserveAnimationAttributes(target, test.element({
     id: "stop-rejection",
     cx: "150",
     cy: "150",
     ...responsive,
     "data-vx": "180",
     "data-vy": "0",
-    "phx-temporal-time": "1000",
+    "data-lush-timestamp": "1000",
   }), 10_000)
   test.frame(10_000)
   previewLinearAction(target, "stop-rejected", [0, 0], 10_000)
@@ -249,40 +249,40 @@ const temporal = {
 {
   const test = harness()
   const responsive = {
-    "phx-interpolate": "cx cy",
-    "phx-extrapolate": "cx cy",
-    "phx-extrapolate-with": "data-vx data-vy",
-    "phx-reconcile": "cx cy",
-    "phx-reconcile-mode": "client-responsive",
-    "phx-reconcile-snap-window-ms": "1500",
-    "phx-reconcile-preview-limit": "1500",
-    "phx-temporal-buffer": "0",
-    "phx-temporal-max-extrapolation": "1000",
+    "lush-interpolate": "cx cy",
+    "lush-extrapolate": "cx cy",
+    "lush-extrapolate-with": "data-vx data-vy",
+    "lush-reconcile": "cx cy",
+    "lush-reconcile-mode": "client-responsive",
+    "lush-reconcile-snap-window-ms": "1500",
+    "lush-reconcile-preview-limit": "1500",
+    "lush-buffer": "0",
+    "lush-max-extrapolation": "1000",
     "data-vx": "0",
     "data-vy": "0",
   }
   const target = test.element({id: "extreme-orb", cx: "150", cy: "150", ...responsive})
-  preserveTemporalAttributes(target, test.element({
+  preserveAnimationAttributes(target, test.element({
     id: "extreme-orb",
     cx: "150",
     cy: "150",
     ...responsive,
-    "phx-temporal-time": "1000",
+    "data-lush-timestamp": "1000",
   }), 10_000)
   test.frame(10_000)
   previewLinearAction(target, "extreme-request", [180, 0], 10_000)
   test.frame(10_400)
   assert.equal(target.getAttribute("cx"), "222")
 
-  preserveTemporalAttributes(target, test.element({
+  preserveAnimationAttributes(target, test.element({
     id: "extreme-orb",
     cx: "-400",
     cy: "150",
     ...responsive,
     "data-vx": "180",
     "data-vy": "0",
-    "phx-temporal-max-extrapolation": "0",
-    "phx-temporal-time": "1300",
+    "lush-max-extrapolation": "0",
+    "data-lush-timestamp": "1300",
     "data-lush-action-id": "extreme-request",
   }), 10_400)
   test.frame(10_400)
@@ -294,8 +294,8 @@ const temporal = {
   const target = test.element({
     cx: "10",
     cy: "20",
-    "phx-extrapolate": "cx cy",
-    "phx-extrapolate-with": "data-vx data-vy",
+    "lush-extrapolate": "cx cy",
+    "lush-extrapolate-with": "data-vx data-vy",
     "data-vx": "0",
     "data-vy": "0",
   })
@@ -312,16 +312,16 @@ const temporal = {
 {
   const test = harness()
   const options = {
-    "phx-interpolate": "cx cy",
-    "phx-extrapolate": "cx cy",
-    "phx-extrapolate-with": "data-vx data-vy",
-    "phx-reconcile": "cx cy",
+    "lush-interpolate": "cx cy",
+    "lush-extrapolate": "cx cy",
+    "lush-extrapolate-with": "data-vx data-vy",
+    "lush-reconcile": "cx cy",
     "data-vx": "0",
     "data-vy": "0",
   }
   const target = test.element({id: "orb", cx: "0", cy: "0", ...options})
-  preserveTemporalAttributes(target, test.element({
-    id: "orb", cx: "0", cy: "0", ...options, "phx-temporal-time": "1000",
+  preserveAnimationAttributes(target, test.element({
+    id: "orb", cx: "0", cy: "0", ...options, "data-lush-timestamp": "1000",
   }), 10_000)
   test.frame(10_000)
   previewLinearAction(target, "action-2", [100, 0], 10_010)
@@ -329,18 +329,18 @@ const temporal = {
   const previewPosition = Number(target.getAttribute("cx"))
   assert.ok(previewPosition > 0, "accepted action preview remains visible while awaiting its snapshot")
 
-  preserveTemporalAttributes(target, test.element({
-    id: "orb", cx: "20", cy: "0", ...options, "phx-temporal-time": "1100",
+  preserveAnimationAttributes(target, test.element({
+    id: "orb", cx: "20", cy: "0", ...options, "data-lush-timestamp": "1100",
   }), 10_100)
   test.frame(10_120)
   assert.ok(Number(target.getAttribute("cx")) > previewPosition, "unrelated snapshots do not end the preview")
 
-  preserveTemporalAttributes(target, test.element({
+  preserveAnimationAttributes(target, test.element({
     id: "orb",
     cx: "20",
     cy: "0",
     ...options,
-    "phx-temporal-time": "1200",
+    "data-lush-timestamp": "1200",
     "data-lush-action-id": "action-2",
   }), 10_130)
   assert.equal(target.dispatchedEvents.at(-1).type, "lush:action:handoff")
@@ -354,16 +354,16 @@ const temporal = {
 
 {
   const test = harness()
-  const from = test.element({cx: "0", cy: "0", ...temporal})
-  preserveTemporalAttributes(from, test.element({
-    ...temporal, cx: "0", cy: "0", "data-velocity-x-px-per-second": "100", "data-velocity-y-px-per-second": "200", "phx-temporal-time": "1000",
+  const from = test.element({cx: "0", cy: "0", ...animation})
+  preserveAnimationAttributes(from, test.element({
+    ...animation, cx: "0", cy: "0", "data-velocity-x-px-per-second": "100", "data-velocity-y-px-per-second": "200", "data-lush-timestamp": "1000",
   }), 10_000)
   test.frame(10_000)
 
   const update = test.element({
-    ...temporal, cx: "10", cy: "20", "data-velocity-x-px-per-second": "100", "data-velocity-y-px-per-second": "200", "phx-temporal-time": "1100",
+    ...animation, cx: "10", cy: "20", "data-velocity-x-px-per-second": "100", "data-velocity-y-px-per-second": "200", "data-lush-timestamp": "1100",
   })
-  preserveTemporalAttributes(from, update, 10_100)
+  preserveAnimationAttributes(from, update, 10_100)
   assert.equal(update.getAttribute("cx"), "0", "LiveView target keeps current presentation")
   test.frame(10_140)
   assert.equal(from.getAttribute("cx"), "6", "timestamp buffer interpolates at server time 1060")
@@ -378,19 +378,19 @@ const temporal = {
 {
   const test = harness()
   const correctionOptions = {
-    ...temporal,
-    "phx-reconcile": "cx cy",
-    "phx-reconcile-duration": "200",
-    "phx-reconcile-snap-threshold": "30",
+    ...animation,
+    "lush-reconcile": "cx cy",
+    "lush-reconcile-duration": "200",
+    "lush-reconcile-snap-threshold": "30",
   }
   const from = test.element({cx: "0", cy: "0", ...correctionOptions})
-  preserveTemporalAttributes(from, test.element({
-    ...correctionOptions, cx: "0", cy: "0", "data-velocity-x-px-per-second": "100", "data-velocity-y-px-per-second": "200", "phx-temporal-time": "1000",
+  preserveAnimationAttributes(from, test.element({
+    ...correctionOptions, cx: "0", cy: "0", "data-velocity-x-px-per-second": "100", "data-velocity-y-px-per-second": "200", "data-lush-timestamp": "1000",
   }), 10_000)
   test.frame(10_000)
 
-  preserveTemporalAttributes(from, test.element({
-    ...correctionOptions, cx: "10", cy: "20", "data-velocity-x-px-per-second": "100", "data-velocity-y-px-per-second": "200", "phx-temporal-time": "1100",
+  preserveAnimationAttributes(from, test.element({
+    ...correctionOptions, cx: "10", cy: "20", "data-velocity-x-px-per-second": "100", "data-velocity-y-px-per-second": "200", "data-lush-timestamp": "1100",
   }), 10_100)
   test.frame(10_100)
   assert.equal(from.getAttribute("cx"), "0", "small correction preserves current presentation")
@@ -403,17 +403,17 @@ const temporal = {
 {
   const test = harness()
   const snapOptions = {
-    ...temporal,
-    "phx-reconcile": "cx cy",
-    "phx-reconcile-snap-threshold": "10",
+    ...animation,
+    "lush-reconcile": "cx cy",
+    "lush-reconcile-snap-threshold": "10",
   }
   const from = test.element({cx: "0", cy: "0", ...snapOptions})
-  preserveTemporalAttributes(from, test.element({
-    ...snapOptions, cx: "0", cy: "0", "data-velocity-x-px-per-second": "100", "data-velocity-y-px-per-second": "200", "phx-temporal-time": "1000",
+  preserveAnimationAttributes(from, test.element({
+    ...snapOptions, cx: "0", cy: "0", "data-velocity-x-px-per-second": "100", "data-velocity-y-px-per-second": "200", "data-lush-timestamp": "1000",
   }), 10_000)
   test.frame(10_000)
-  preserveTemporalAttributes(from, test.element({
-    ...snapOptions, cx: "100", cy: "100", "data-velocity-x-px-per-second": "100", "data-velocity-y-px-per-second": "200", "phx-temporal-time": "1100",
+  preserveAnimationAttributes(from, test.element({
+    ...snapOptions, cx: "100", cy: "100", "data-velocity-x-px-per-second": "100", "data-velocity-y-px-per-second": "200", "data-lush-timestamp": "1100",
   }), 10_100)
   test.frame(10_100)
   assert.equal(from.getAttribute("cx"), "20", "discrepancy over threshold snaps without smoothing")
@@ -422,9 +422,9 @@ const temporal = {
 
 {
   const test = harness()
-  const from = test.element({position: "0 0", "phx-interpolate": "position"})
-  preserveTemporalAttributes(from, test.element({
-    position: "10 20", "phx-interpolate": "position", "phx-temporal-duration": "100",
+  const from = test.element({position: "0 0", "lush-interpolate": "position"})
+  preserveAnimationAttributes(from, test.element({
+    position: "10 20", "lush-interpolate": "position", "lush-duration": "100",
   }), 0)
   test.frame(50)
   assert.equal(from.getAttribute("position"), "5 10", "un-timestamped updates retain arrival interpolation")
@@ -434,34 +434,34 @@ const temporal = {
 {
   const test = harness()
   const options = {
-    "phx-interpolate": "cx cy",
-    "phx-extrapolate": "cx cy",
-    "phx-extrapolate-with": "data-velocity-x-px-per-second data-velocity-y-px-per-second",
-    "phx-temporal-buffer": "80",
-    "phx-temporal-max-extrapolation": "1500",
-    "phx-temporal-bounds": "cx:40:360 cy:150:150",
-    "phx-reconcile": "cx cy",
-    "phx-reconcile-duration": "220",
-    "phx-reconcile-snap-threshold": "30",
+    "lush-interpolate": "cx cy",
+    "lush-extrapolate": "cx cy",
+    "lush-extrapolate-with": "data-velocity-x-px-per-second data-velocity-y-px-per-second",
+    "lush-buffer": "80",
+    "lush-max-extrapolation": "1500",
+    "lush-bounds": "cx:40:360 cy:150:150",
+    "lush-reconcile": "cx cy",
+    "lush-reconcile-duration": "220",
+    "lush-reconcile-snap-threshold": "30",
   }
   const from = test.element({cx: "150", cy: "150", ...options})
-  preserveTemporalAttributes(from, test.element({
+  preserveAnimationAttributes(from, test.element({
     ...options,
     cx: "150",
     cy: "150",
     "data-velocity-x-px-per-second": "0",
     "data-velocity-y-px-per-second": "0",
-    "phx-temporal-time": "1000",
+    "data-lush-timestamp": "1000",
   }), 10_000)
   test.frame(10_000)
 
-  preserveTemporalAttributes(from, test.element({
+  preserveAnimationAttributes(from, test.element({
     ...options,
     cx: "350",
     cy: "150",
     "data-velocity-x-px-per-second": "200",
     "data-velocity-y-px-per-second": "0",
-    "phx-temporal-time": "1100",
+    "data-lush-timestamp": "1100",
   }), 10_100)
   test.frame(10_100)
   test.frame(10_230)
@@ -473,31 +473,31 @@ const temporal = {
 {
   const test = harness()
   const options = {
-    "phx-interpolate": "cx",
-    "phx-extrapolate": "cx",
-    "phx-extrapolate-with": "data-velocity-x-px-per-second",
-    "phx-temporal-buffer": "80",
-    "phx-temporal-max-extrapolation": "50",
-    "phx-temporal-bounds": "cx:40:360",
-    "phx-reconcile": "cx",
-    "phx-reconcile-duration": "200",
-    "phx-reconcile-snap-threshold": "30",
+    "lush-interpolate": "cx",
+    "lush-extrapolate": "cx",
+    "lush-extrapolate-with": "data-velocity-x-px-per-second",
+    "lush-buffer": "80",
+    "lush-max-extrapolation": "50",
+    "lush-bounds": "cx:40:360",
+    "lush-reconcile": "cx",
+    "lush-reconcile-duration": "200",
+    "lush-reconcile-snap-threshold": "30",
   }
   const from = test.element({cx: "350", ...options})
-  preserveTemporalAttributes(from, test.element({
+  preserveAnimationAttributes(from, test.element({
     ...options,
     cx: "350",
     "data-velocity-x-px-per-second": "200",
-    "phx-temporal-time": "1000",
+    "data-lush-timestamp": "1000",
   }), 10_000)
   test.frame(10_130)
   assert.equal(from.getAttribute("cx"), "360", "the bounded outgoing segment reaches the right wall")
 
-  preserveTemporalAttributes(from, test.element({
+  preserveAnimationAttributes(from, test.element({
     ...options,
     cx: "360",
     "data-velocity-x-px-per-second": "-200",
-    "phx-temporal-time": "1100",
+    "data-lush-timestamp": "1100",
   }), 10_130)
   test.frame(10_130)
   test.frame(10_155)
@@ -515,18 +515,18 @@ const temporal = {
   setServerClockOffset(10_000)
   const test = harness()
   const options = {
-    "phx-interpolate": "cx",
-    "phx-extrapolate": "cx",
-    "phx-extrapolate-with": "data-vx",
-    "phx-reconcile": "cx",
-    "phx-reconcile-mode": "client-responsive",
-    "phx-temporal-buffer": "0",
-    "phx-temporal-max-extrapolation": "1000",
+    "lush-interpolate": "cx",
+    "lush-extrapolate": "cx",
+    "lush-extrapolate-with": "data-vx",
+    "lush-reconcile": "cx",
+    "lush-reconcile-mode": "client-responsive",
+    "lush-buffer": "0",
+    "lush-max-extrapolation": "1000",
     "data-vx": "100",
   }
   const target = test.element({cx: "10", ...options})
-  preserveTemporalAttributes(target, test.element({
-    ...options, cx: "10", "phx-temporal-time": "11000",
+  preserveAnimationAttributes(target, test.element({
+    ...options, cx: "10", "data-lush-timestamp": "11000",
   }), 1_000)
   test.frame(1_000)
   assert.equal(target.getAttribute("cx"), "10", "server sample aligns to its estimated client time")
@@ -540,20 +540,20 @@ const temporal = {
   setServerClockOffset(10_000, scope)
   const test = harness()
   const options = {
-    "phx-interpolate": "cx",
-    "phx-extrapolate": "cx",
-    "phx-extrapolate-with": "data-vx",
-    "phx-reconcile-mode": "client-responsive",
-    "phx-temporal-buffer": "0",
-    "phx-temporal-max-extrapolation": "1000",
+    "lush-interpolate": "cx",
+    "lush-extrapolate": "cx",
+    "lush-extrapolate-with": "data-vx",
+    "lush-reconcile-mode": "client-responsive",
+    "lush-buffer": "0",
+    "lush-max-extrapolation": "1000",
     "data-vx": "100",
   }
   const synchronized = test.element({cx: "10", ...options})
   synchronized.parentElement = {__lushClockScope: scope, parentElement: null}
   const arrivalBased = test.element({cx: "10", ...options})
   for (const target of [synchronized, arrivalBased]) {
-    preserveTemporalAttributes(target, test.element({
-      ...options, cx: "10", "phx-temporal-time": "11100",
+    preserveAnimationAttributes(target, test.element({
+      ...options, cx: "10", "data-lush-timestamp": "11100",
     }), 1_200)
   }
   test.frame(1_200)
@@ -562,4 +562,4 @@ const temporal = {
   setServerClockOffset(null, scope)
 }
 
-console.log("LiveView temporal rendering, bounded extrapolation, and vector parity checks passed")
+console.log("LiveView animation rendering, bounded extrapolation, and vector parity checks passed")

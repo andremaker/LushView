@@ -60,11 +60,15 @@ function attributeList(element, name) {
   return new Set((element.getAttribute(name) || "").trim().split(/\s+/).filter(Boolean))
 }
 
+function clientResponsive(element) {
+  return element.getAttribute("lush-reconcile-mode") === "client-responsive"
+}
+
 function declarations(element) {
   const attributes = new Set([
-    ...attributeList(element, "phx-interpolate"),
-    ...attributeList(element, "phx-reconcile"),
-    ...attributeList(element, "phx-extrapolate"),
+    ...attributeList(element, "lush-interpolate"),
+    ...attributeList(element, "lush-reconcile"),
+    ...attributeList(element, "lush-extrapolate"),
   ])
   return attributes
 }
@@ -95,7 +99,7 @@ function advanceScalarPx(element, attribute, positionPx, velocityPxPerSecond, el
 }
 
 function scalarBounds(element, attribute) {
-  for (const declaration of (element.getAttribute("phx-temporal-bounds") || "").trim().split(/\s+/)) {
+  for (const declaration of (element.getAttribute("lush-bounds") || "").trim().split(/\s+/)) {
     const [name, minimum, maximum] = declaration.split(":")
     if (name !== attribute || minimum === undefined || maximum === undefined) continue
 
@@ -385,31 +389,31 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
 
   state.timestamped = true
   state.timestamp = timestamp
-  const clientResponsive = element.getAttribute("phx-reconcile-mode") === "client-responsive"
-  state.clientResponsive = clientResponsive
-  const clockOffset = clientResponsive ? serverClockOffsetFor(scopeElement) : null
-  state.offset = clientResponsive && clockOffset !== null
+  const isClientResponsive = clientResponsive(element)
+  state.clientResponsive = isClientResponsive
+  const clockOffset = isClientResponsive ? serverClockOffsetFor(scopeElement) : null
+  state.offset = isClientResponsive && clockOffset !== null
     ? -clockOffset
-    : state.offset === null || clientResponsive
+    : state.offset === null || isClientResponsive
       ? now - timestamp
       : Math.min(state.offset, now - timestamp)
-  state.buffer = numericOption(element, "phx-temporal-buffer", clientResponsive ? 0 : 80)
-  state.maxExtrapolation = numericOption(element, "phx-temporal-max-extrapolation", 100)
-  state.correctionDuration = numericOption(element, "phx-reconcile-duration", clientResponsive ? 350 : 150)
+  state.buffer = numericOption(element, "lush-buffer", isClientResponsive ? 0 : 80)
+  state.maxExtrapolation = numericOption(element, "lush-max-extrapolation", 100)
+  state.correctionDuration = numericOption(element, "lush-reconcile-duration", isClientResponsive ? 350 : 150)
   const previousSpeed = state.lastSpeedMagnitude
   const currentSpeed = speedFromSnapshot(state, values)
   state.lastSpeedMagnitude = currentSpeed
-  const snapWindowMs = numericOption(element, "phx-reconcile-snap-window-ms", 500)
+  const snapWindowMs = numericOption(element, "lush-reconcile-snap-window-ms", 500)
   const responsiveThreshold = Math.max(20, Math.max(previousSpeed, currentSpeed) * snapWindowMs / 1000)
   const courseId = element.getAttribute("data-lush-action-id")
   state.correctionThreshold = numericOption(
     element,
-    "phx-reconcile-snap-threshold",
-    clientResponsive ? responsiveThreshold : 5,
+    "lush-reconcile-snap-threshold",
+    isClientResponsive ? responsiveThreshold : 5,
   )
 
   const cursor = now - state.offset - state.buffer
-  const activeCoursePrediction = clientResponsive && currentSpeed > 0 &&
+  const activeCoursePrediction = isClientResponsive && currentSpeed > 0 &&
     state.coursePrediction?.courseId === courseId
     ? state.coursePrediction
     : null
@@ -448,7 +452,7 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
   }
 
   const corrections = new Map()
-  const reconcile = attributeList(element, "phx-reconcile")
+  const reconcile = attributeList(element, "lush-reconcile")
   for (const attribute of reconcile) {
     const previousCorrection = state.corrections.get(attribute)
     state.corrections.delete(attribute)
@@ -482,7 +486,7 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
 }
 
 /** Preserve LiveView's authoritative cache while presenting selected attributes locally. */
-export function preserveTemporalAttributes(from, to, now = performance.now()) {
+export function preserveAnimationAttributes(from, to, now = performance.now()) {
   // Some patch paths pass detached source nodes; they cannot own presentation state.
   if (!from?.isConnected || !to?.getAttribute || from.tagName !== to.tagName ||
       (from.id && to.id && from.id !== to.id)) return
@@ -497,7 +501,7 @@ export function preserveTemporalAttributes(from, to, now = performance.now()) {
   const state = ensureState(from)
   if (state.linearPreview && to.getAttribute("data-lush-action-id") === state.linearPreview.requestId) {
     const requestId = state.linearPreview.requestId
-    if (to.getAttribute("phx-reconcile-mode") === "client-responsive") {
+    if (clientResponsive(to)) {
       promotePreviewToCourse(from, state, requestId, now)
     }
     state.linearPreview = null
@@ -508,9 +512,9 @@ export function preserveTemporalAttributes(from, to, now = performance.now()) {
       }))
     }
   }
-  const extrapolate = attributeList(to, "phx-extrapolate")
-  const reconcile = attributeList(to, "phx-reconcile")
-  const velocityAttributes = [...attributeList(to, "phx-extrapolate-with")]
+  const extrapolate = attributeList(to, "lush-extrapolate")
+  const reconcile = attributeList(to, "lush-reconcile")
+  const velocityAttributes = [...attributeList(to, "lush-extrapolate-with")]
   for (const attribute of state.attributes) {
     if (!attributes.has(attribute) || to.getAttribute(attribute) === null) {
       state.tracks.delete(attribute)
@@ -527,7 +531,7 @@ export function preserveTemporalAttributes(from, to, now = performance.now()) {
     return velocityAttribute ? [[attribute, velocityAttribute]] : []
   }))
 
-  const rawTimestamp = to.getAttribute("phx-temporal-time")
+  const rawTimestamp = to.getAttribute("data-lush-timestamp")
   const timestamp = rawTimestamp === null ? NaN : Number(rawTimestamp)
   if (Number.isFinite(timestamp)) {
     const values = new Map()
@@ -595,7 +599,7 @@ export function preserveTemporalAttributes(from, to, now = performance.now()) {
     }
 
     if (incoming !== track.authoritative) {
-      const duration = numericOption(to, "phx-temporal-duration", 150)
+      const duration = numericOption(to, "lush-duration", 150)
       track.from = currentNumbers
       track.to = incomingNumbers
       track.format = current || incoming
@@ -616,8 +620,8 @@ export function previewLinearAction(element, requestId, velocityPxPerSecond, now
   if (!element || typeof requestId !== "string" || !Array.isArray(velocityPxPerSecond) ||
       velocityPxPerSecond.length !== 2 || !velocityPxPerSecond.every(Number.isFinite)) return false
 
-  const positionAttributes = [...attributeList(element, "phx-extrapolate")]
-  const velocityAttributes = [...attributeList(element, "phx-extrapolate-with")]
+  const positionAttributes = [...attributeList(element, "lush-extrapolate")]
+  const velocityAttributes = [...attributeList(element, "lush-extrapolate-with")]
   if (positionAttributes.length < 2 || velocityAttributes.length < 2) return false
 
   const attributes = positionAttributes.slice(0, 2)
@@ -625,7 +629,7 @@ export function previewLinearAction(element, requestId, velocityPxPerSecond, now
   if (origin.some(value => !value || value.length !== 1)) return false
 
   const state = ensureState(element)
-  const clientResponsive = element.getAttribute("phx-reconcile-mode") === "client-responsive"
+  const isClientResponsive = clientResponsive(element)
   state.linearPreview = {
     requestId,
     attributes,
@@ -635,15 +639,15 @@ export function previewLinearAction(element, requestId, velocityPxPerSecond, now
     startedAt: now,
     limitMs: numericOption(
       element,
-      "phx-reconcile-preview-limit",
-      clientResponsive ? 1500 : 5000,
+      "lush-reconcile-preview-limit",
+      isClientResponsive ? 1500 : 5000,
     ),
   }
   schedule(element, state)
   return true
 }
 
-/** Complete a preview; accepted actions wait for a temporal snapshot handoff. */
+/** Complete a preview; accepted actions wait for a animation snapshot handoff. */
 export function resolveLinearActionPreview(element, requestId, accepted = false) {
   const state = elementStates.get(element)
   if (!state || state.linearPreview?.requestId !== requestId) return false

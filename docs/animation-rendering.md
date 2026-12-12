@@ -1,18 +1,18 @@
-# Temporal attribute rendering
+# Animation attribute rendering
 
 LushView bundles a small renderer for numeric DOM attributes. An element
-opts in with `phx-interpolate="cx cy"`; timestamped snapshots can also use
-`phx-temporal-time`, `phx-temporal-buffer`, and `phx-extrapolate`.
+opts in with `lush-interpolate="cx cy"`; timestamped snapshots can also use
+`data-lush-timestamp`, `lush-buffer`, and `lush-extrapolate`.
 
 ```heex
 <circle
   cx={"#{@x}"}
   cy={"#{@y}"}
-  phx-interpolate="cx cy"
-  phx-temporal-time={@sampled_at_ms}
-  phx-temporal-buffer="80"
-  phx-extrapolate="cx cy"
-  phx-extrapolate-with="data-velocity-x-px-per-second data-velocity-y-px-per-second"
+  lush-interpolate="cx cy"
+  data-lush-timestamp={@sampled_at_ms}
+  lush-buffer="80"
+  lush-extrapolate="cx cy"
+  lush-extrapolate-with="data-velocity-x-px-per-second data-velocity-y-px-per-second"
   data-velocity-x-px-per-second={@velocity_x_px_per_second}
   data-velocity-y-px-per-second={@velocity_y_px_per_second}
 />
@@ -28,29 +28,29 @@ elapsed_seconds = elapsed_ms / 1000
 position_px = origin_px + velocity_px_per_second * elapsed_seconds
 ```
 
-`phx-extrapolate-with` pairs each extrapolated attribute with one scalar
+`lush-extrapolate-with` pairs each extrapolated attribute with one scalar
 velocity attribute in declaration order. When omitted, the renderer estimates
 velocity from the latest two timestamped samples. Un-timestamped changes use
-arrival-based interpolation via `phx-temporal-duration` (default 150 ms).
-Scalar values declared in `phx-temporal-bounds` are clamped to their interval
+arrival-based interpolation via `lush-duration` (default 150 ms).
+Scalar values declared in `lush-bounds` are clamped to their interval
 after extrapolation and visual correction. `MotionVector.advance_bounded_px/5`
 projects a position linearly, clamps it to the supplied limits, and preserves
 the supplied velocity.
 
 For timestamped elements, the browser estimates a server clock offset from
-sample arrivals and renders behind that estimate by `phx-temporal-buffer`
+sample arrivals and renders behind that estimate by `lush-buffer`
 (default 80 ms). Explicit vector
-extrapolation is capped by `phx-temporal-max-extrapolation` (default 100 ms).
+extrapolation is capped by `lush-max-extrapolation` (default 100 ms).
 No clock synchronization protocol is implied: the offset is a
 per-element minimum-arrival estimate.
 
-`phx-reconcile="cx cy"` adds a temporary visual offset when a new snapshot is
+`lush-reconcile="cx cy"` adds a temporary visual offset when a new snapshot is
 close to the current presentation. The offset decays over
-`phx-reconcile-duration` (default 150 ms); discrepancies larger
-than `phx-reconcile-snap-threshold` (default 5 px) snap to the timeline. This
+`lush-reconcile-duration` (default 150 ms); discrepancies larger
+than `lush-reconcile-snap-threshold` (default 5 px) snap to the timeline. This
 is visual continuity, not input replay or simulation reconciliation.
 
-Scalar scene limits can be declared with `phx-temporal-bounds="cx:40:360"`.
+Scalar scene limits can be declared with `lush-bounds="cx:40:360"`.
 Bounds apply after visual correction, ensuring correction cannot move that
 scalar outside its declared interval. Attributes must contain finite numeric
 tuples of matching width; unsupported values remain under normal LiveView
@@ -70,7 +70,7 @@ ball's position to its configured limits while retaining its velocity there.
 
 ## Client-responsive mode (opt-in)
 
-`phx-reconcile-mode="client-responsive"` enables a local-prediction handoff for
+`lush-reconcile-mode="client-responsive"` enables a local-prediction handoff for
 an element that declares timestamped positions, velocities, and reconciliation.
 The renderer's default mode is unchanged. The ball demo opts in through
 `BallCanvas`; other elements stay on the ordinary server-sample timeline unless
@@ -80,17 +80,17 @@ The mode defaults to a 0 ms presentation buffer, a 350 ms correction duration,
 a 1500 ms local-preview limit, and a 500 ms snap window. Values remain
 configurable on the element:
 
-- `phx-temporal-buffer` is milliseconds. The demo sets it to `0` so it follows
+- `lush-buffer` is milliseconds. The demo sets it to `0` so it follows
 the current course without the ordinary 80 ms display delay.
-- `phx-reconcile-duration` is milliseconds. It controls
+- `lush-reconcile-duration` is milliseconds. It controls
 correction when a course ends or changes.
-- `phx-reconcile-preview-limit` is milliseconds. It bounds
+- `lush-reconcile-preview-limit` is milliseconds. It bounds
 local projection while a request waits for a matching render. Declared
-`phx-temporal-bounds` also clamp every preview frame.
-- `phx-reconcile-snap-window-ms` is milliseconds. In this
+`lush-bounds` also clamp every preview frame.
+- `lush-reconcile-snap-window-ms` is milliseconds. In this
 mode, the default snap distance is the greater of 20 px and the larger of the
 previous or incoming speed multiplied by this window. Speeds use px/s, so the
-result is pixels. `phx-reconcile-snap-threshold` can override that distance in
+result is pixels. `lush-reconcile-snap-threshold` can override that distance in
 pixels. The demo uses a 1500 ms window; at 180 px/s this gives a 270 px default
 threshold.
 

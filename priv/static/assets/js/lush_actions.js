@@ -29,7 +29,7 @@ function parseVelocity(control) {
 }
 
 function reportedPosition(target) {
-  const attributes = (target?.getAttribute?.("phx-extrapolate") || "").trim().split(/\s+/).filter(Boolean)
+  const attributes = (target?.getAttribute?.("lush-extrapolate") || "").trim().split(/\s+/).filter(Boolean)
   if (attributes.length !== 2) return null
   const values = attributes.map(attribute => target.getAttribute(attribute))
   if (values.some(value => value === null)) return null
@@ -38,14 +38,14 @@ function reportedPosition(target) {
 }
 
 function reconciliationWindow(target) {
-  const value = target?.getAttribute?.("phx-reconcile-snap-window-ms")
+  const value = target?.getAttribute?.("lush-reconcile-snap-window-ms")
   if (value === null || value === undefined || value === "") return null
   const windowMs = Number(value)
   return Number.isFinite(windowMs) && windowMs >= 0 ? windowMs : null
 }
 
 function reconciliationMode(target) {
-  return target?.getAttribute?.("phx-reconcile-mode") || null
+  return target?.getAttribute?.("lush-reconcile-mode") || null
 }
 
 function targetFor(root, id) {
@@ -95,7 +95,7 @@ export function createLushActionsHook({
 
       function syncClock() {
         if (destroyed || typeof hook.pushEvent !== "function" ||
-            !root.querySelector?.('[phx-reconcile-mode="client-responsive"]')) return
+            !root.querySelector?.('[lush-reconcile-mode="client-responsive"]')) return
         clockSyncStarted = true
         clearTimeout(clockSyncTimer)
         const generation = ++clockSyncGeneration
