@@ -24,8 +24,14 @@ defmodule LushView.LushActions do
   def on_mount(:default, _params, _session, socket) do
     socket =
       attach_hook(socket, :lush_actions, :handle_event, fn
-        "lush:action", params, socket -> handle_action(params, socket)
-        _event, _params, socket -> {:cont, socket}
+        "lush:action", params, socket ->
+          handle_action(params, socket)
+
+        "lush:clock_ping", _params, socket ->
+          {:halt, %{server_time_ms: System.monotonic_time(:millisecond)}, socket}
+
+        _event, _params, socket ->
+          {:cont, socket}
       end)
 
     {:cont, socket}

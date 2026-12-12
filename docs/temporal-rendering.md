@@ -110,11 +110,18 @@ so frequent updates do not extend it indefinitely.
 
 This mode changes presentation only. The server continues to own motion state;
 the browser does not replay input history, validate collisions, or make a
-client-reported position authoritative. Clock offset still comes from the
-renderer's per-element minimum-arrival estimate rather than a clock-sync
-protocol. If a preview exceeds its time limit, it holds at the position reached
-by the shared pixel motion calculation until a matching sample, rejection, or
-timeout resolves it.
+client-reported position authoritative. The LushActions LiveView hook synchronizes a monotonic server clock while a
+view is mounted. It samples every 500 ms for five seconds, then every 30 seconds,
+and uses the shortest round trip from the past five minutes after at least two
+replies. Rendering and actions continue using the arrival estimate while the
+exchange runs. It restarts the exchange after reconnecting. Each hook
+keeps its own estimate. Once synchronized, responsive samples are projected from
+their server timestamp to estimated current server time, including time in
+transit. Before the first valid reply, they retain the renderer's per-element
+arrival estimate. Other timestamped modes continue using that arrival estimate.
+If a preview exceeds its time limit, it holds at the position reached by the
+shared pixel motion calculation until a matching sample, rejection, or timeout
+resolves it.
 
 The deterministic browser harness verifies shared vector and wall-reflection
 fixtures, a 400 ms delayed start, same-course samples, reversal, an accepted

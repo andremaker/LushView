@@ -1,3 +1,5 @@
+import {estimateServerClockOffset, setServerClockOffset} from "./liveview_temporal.js"
+
 const ACTION_EVENT = "lush:action"
 const PREVIEW_TIMEOUT_MS = 10_000
 let nextRequestId = 1
@@ -36,15 +38,23 @@ function requestId() {
   return `lush-${Date.now()}-${nextRequestId++}`
 }
 
-export function createLushActionsHook({previewLinearAction, resolveLinearActionPreview}) {
+export function createLushActionsHook({
+  previewLinearAction,
+  resolveLinearActionPreview,
+}) {
   return {
     mounted() {
       this._lushActions?.cleanup()
       const hook = this
       const root = this.el
       rootCleanups.get(root)?.()
+      const clockScope = {}
+      root.__lushClockScope = clockScope
       const pending = new Map()
       let destroyed = false
+      let clockSyncGeneration = 0
+      let clockSyncStarted = false
+      let clockSyncTimer = null
 
       function finish(id, accepted) {
         const request = pending.get(id)
@@ -63,9 +73,50 @@ export function createLushActionsHook({previewLinearAction, resolveLinearActionP
         pending.delete(id)
       }
 
+      function syncClock() {
+        if (destroyed || typeof hook.pushEvent !== "function" ||
+            !root.querySelector?.('[phx-reconcile-mode="client-responsive"]')) return
+        clockSyncStarted = true
+        clearTimeout(clockSyncTimer)
+        const generation = ++clockSyncGeneration
+        const startedAt = performance.now()
+        const measurements = []
+
+        function measure() {
+          if (destroyed || generation !== clockSyncGeneration) return
+          const sentAt = performance.now()
+          try {
+            hook.pushEvent("lush:clock_ping", {}, reply => {
+              const receivedAt = performance.now()
+              if (destroyed || generation !== clockSyncGeneration || !Number.isFinite(reply?.server_time_ms)) return
+              const offset = estimateServerClockOffset(sentAt, receivedAt, reply.server_time_ms)
+              if (offset === null) return
+              measurements.push({offset, rtt: receivedAt - sentAt, receivedAt})
+              while (measurements.length && receivedAt - measurements[0].receivedAt > 300_000) {
+                measurements.shift()
+              }
+              if (measurements.length >= 2) {
+                const best = measurements.reduce((a, b) => a.rtt <= b.rtt ? a : b)
+                setServerClockOffset(best.offset, clockScope)
+              }
+            })
+          } catch (_error) {
+            // A later measurement or reconnect can recover.
+          }
+          const interval = performance.now() - startedAt < 5_000 ? 500 : 30_000
+          clockSyncTimer = setTimeout(measure, interval)
+        }
+
+        measure()
+      }
+
       function cleanup() {
         if (destroyed) return
         destroyed = true
+        clockSyncGeneration++
+        clearTimeout(clockSyncTimer)
+        setServerClockOffset(null, clockScope)
+        if (root.__lushClockScope === clockScope) delete root.__lushClockScope
         root.removeEventListener("click", onClick)
         root.removeEventListener("lush:action:handoff", onHandoff)
         if (rootCleanups.get(root) === cleanup) rootCleanups.delete(root)
@@ -114,10 +165,19 @@ export function createLushActionsHook({previewLinearAction, resolveLinearActionP
         }
       }
 
-      this._lushActions = {cleanup}
+      this._lushActions = {cleanup, syncClock, needsClockSync: () => !clockSyncStarted}
       rootCleanups.set(root, cleanup)
       root.addEventListener("click", onClick)
+      syncClock()
       root.addEventListener("lush:action:handoff", onHandoff)
+    },
+
+    updated() {
+      if (this._lushActions?.needsClockSync()) this._lushActions.syncClock()
+    },
+
+    reconnected() {
+      this._lushActions?.syncClock()
     },
 
     destroyed() {

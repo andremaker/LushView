@@ -6,6 +6,8 @@ import {
   preserveTemporalAttributes,
   previewLinearAction,
   resolveLinearActionPreview,
+  estimateServerClockOffset,
+  setServerClockOffset,
 } from "../../priv/static/assets/js/liveview_temporal.js"
 
 const parityFixtures = JSON.parse(await readFile(new URL("../fixtures/temporal_vector_parity.json", import.meta.url), "utf8"))
@@ -514,6 +516,64 @@ const temporal = {
   test.frame(10_130)
   test.frame(10_155)
   assert.ok(Number(from.getAttribute("cx")) <= 360, "visual correction cannot push the circle beyond the wall")
+}
+
+
+{
+  const offset = estimateServerClockOffset(100, 140, 1_130)
+  assert.equal(offset, 1_010, "clock offset uses the ping/reply midpoint to account for transit")
+  assert.equal(estimateServerClockOffset(140, 100, 1_130), null, "invalid negative RTT is rejected")
+}
+
+{
+  setServerClockOffset(10_000)
+  const test = harness()
+  const options = {
+    "phx-interpolate": "cx",
+    "phx-extrapolate": "cx",
+    "phx-extrapolate-with": "data-vx",
+    "phx-reconcile": "cx",
+    "phx-reconcile-mode": "client-responsive",
+    "phx-temporal-buffer": "0",
+    "phx-temporal-max-extrapolation": "1000",
+    "data-vx": "100",
+  }
+  const target = test.element({cx: "10", ...options})
+  preserveTemporalAttributes(target, test.element({
+    ...options, cx: "10", "phx-temporal-time": "11000",
+  }), 1_000)
+  test.frame(1_000)
+  assert.equal(target.getAttribute("cx"), "10", "server sample aligns to its estimated client time")
+  test.frame(1_100)
+  assert.equal(target.getAttribute("cx"), "20", "client projects the sample forward through transit and elapsed time")
+  setServerClockOffset(null)
+}
+
+{
+  const scope = {}
+  setServerClockOffset(10_000, scope)
+  const test = harness()
+  const options = {
+    "phx-interpolate": "cx",
+    "phx-extrapolate": "cx",
+    "phx-extrapolate-with": "data-vx",
+    "phx-reconcile-mode": "client-responsive",
+    "phx-temporal-buffer": "0",
+    "phx-temporal-max-extrapolation": "1000",
+    "data-vx": "100",
+  }
+  const synchronized = test.element({cx: "10", ...options})
+  synchronized.parentElement = {__lushClockScope: scope, parentElement: null}
+  const arrivalBased = test.element({cx: "10", ...options})
+  for (const target of [synchronized, arrivalBased]) {
+    preserveTemporalAttributes(target, test.element({
+      ...options, cx: "10", "phx-temporal-time": "11100",
+    }), 1_200)
+  }
+  test.frame(1_200)
+  assert.equal(synchronized.getAttribute("cx"), "20", "scoped clock projects a sample through transit")
+  assert.equal(arrivalBased.getAttribute("cx"), "10", "another root keeps its own arrival-time estimate")
+  setServerClockOffset(null, scope)
 }
 
 console.log("LiveView temporal rendering, reflected wall prediction, and vector parity checks passed")

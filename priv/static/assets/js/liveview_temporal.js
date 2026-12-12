@@ -5,6 +5,47 @@ const MAX_EXTRAPOLATION_MS = 5000
 const MAX_CORRECTION_MS = 10_000
 const MAX_SAMPLES = 32
 let frameHandle = null
+const serverClockOffsets = new WeakMap()
+let fallbackServerClockOffset = null
+
+function clockScopeFor(element) {
+  for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
+    if (ancestor.__lushClockScope) return ancestor.__lushClockScope
+  }
+  return null
+}
+
+function serverClockOffsetFor(element) {
+  const scope = clockScopeFor(element)
+  return scope ? serverClockOffsets.get(scope) ?? null : fallbackServerClockOffset
+}
+
+/** Update the server-minus-client monotonic clock estimate for a hook scope. */
+export function setServerClockOffset(offsetMs, scope = null) {
+  if (offsetMs !== null && !Number.isFinite(offsetMs)) return false
+  if (scope) {
+    if (offsetMs === null) serverClockOffsets.delete(scope)
+    else serverClockOffsets.set(scope, offsetMs)
+  } else {
+    fallbackServerClockOffset = offsetMs
+  }
+
+  for (const [element, state] of activeElements) {
+    if (!state.timestamped || !state.clientResponsive || clockScopeFor(element) !== scope) continue
+    const currentOffset = serverClockOffsetFor(element)
+    state.offset = currentOffset === null
+      ? performance.now() - state.samples[state.samples.length - 1].timestamp
+      : -currentOffset
+    schedule(element, state)
+  }
+  return true
+}
+
+/** Estimate server-minus-client offset from a ping/reply midpoint. */
+export function estimateServerClockOffset(sentAt, receivedAt, serverTime) {
+  if (![sentAt, receivedAt, serverTime].every(Number.isFinite) || receivedAt < sentAt) return null
+  return serverTime - (sentAt + receivedAt) / 2
+}
 
 function parseNumbers(value) {
   if (typeof value !== "string") return null
@@ -356,6 +397,7 @@ function ensureState(element) {
       correctionThreshold: 5,
       lastSpeedMagnitude: 0,
       linearPreview: null,
+      clientResponsive: false,
     }
     elementStates.set(element, state)
   }
@@ -372,7 +414,7 @@ function speedFromSnapshot(state, values) {
   return Math.hypot(...components)
 }
 
-function addTimestampedSnapshot(state, element, timestamp, values, presentation, now) {
+function addTimestampedSnapshot(state, element, timestamp, values, presentation, now, scopeElement = element) {
   const latest = state.samples[state.samples.length - 1]
   if (latest && timestamp < latest.timestamp) return false
   if (latest && timestamp === latest.timestamp) {
@@ -393,9 +435,11 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
   state.timestamped = true
   state.timestamp = timestamp
   const clientResponsive = element.getAttribute("phx-reconcile-mode") === "client-responsive"
-  state.offset = clientResponsive
-    ? now - timestamp
-    : state.offset === null
+  state.clientResponsive = clientResponsive
+  const clockOffset = clientResponsive ? serverClockOffsetFor(scopeElement) : null
+  state.offset = clientResponsive && clockOffset !== null
+    ? -clockOffset
+    : state.offset === null || clientResponsive
       ? now - timestamp
       : Math.min(state.offset, now - timestamp)
   state.buffer = numericOption(element, "phx-temporal-buffer", clientResponsive ? 0 : 80, MAX_BUFFER_MS)
@@ -555,7 +599,7 @@ export function preserveTemporalAttributes(from, to, now = performance.now()) {
     if (latestTimestamp === undefined || timestamp >= latestTimestamp) {
       if (timestamp !== state.timestamp || state.samples.length === 0 || timestamp === latestTimestamp) {
         const presentation = new Map([...attributes].map(attribute => [attribute, parseNumbers(from.getAttribute(attribute))]))
-        const accepted = addTimestampedSnapshot(state, to, timestamp, values, presentation, now)
+        const accepted = addTimestampedSnapshot(state, to, timestamp, values, presentation, now, from)
         if (accepted) {
           state.tracks.clear()
           schedule(from, state)
