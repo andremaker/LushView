@@ -4,8 +4,11 @@ defmodule LushView.LushActions do
 
   A LiveView may implement `handle_lush_action/2` and return either
   `{:accept, reply_fields, socket}` or `{:reject, reason, socket}`. The
-  callback receives validated intent and owns the action semantics. If the
-  callback is absent, the configured default linear handler is used.
+  library reconciles accepted position replies before they reach the browser.
+  It also updates the LiveView's conventional `:x` and `:y` assigns when those
+  assigns are present. A target may override those assign names with
+  `position_assigns: [:left, :top]` in `:action_targets`. If the callback is
+  absent, the configured default linear handler is used.
   """
 
   import Phoenix.Component, only: [assign: 3]
@@ -136,6 +139,7 @@ defmodule LushView.LushActions do
   end
 
   defp dispatch(request, socket) do
+    socket_before_action = socket
     view = socket.view
 
     result =
@@ -147,6 +151,9 @@ defmodule LushView.LushActions do
 
     case result do
       {:accept, reply_fields, %Phoenix.LiveView.Socket{} = socket} when is_map(reply_fields) ->
+        {reply_fields, socket} =
+          reconcile_accepted_action(request, reply_fields, socket, socket_before_action)
+
         reply = Map.merge(reply_fields, %{id: request.id, accepted: true})
         {:halt, reply, socket}
 
@@ -160,23 +167,143 @@ defmodule LushView.LushActions do
     _error -> rejection(request.id, "action_error", socket)
   end
 
-  defp validate_request(%{
-         "id" => id,
-         "action" => "linear",
-         "target" => target,
-         "velocity" => velocity
-       }) do
-    with {:ok, id} <- validate_id(id),
-         {:ok, target} <- validate_target(target),
-         {:ok, velocity} <- validate_vector(velocity) do
-      {:ok, %{id: id, action: :linear, target: target, requested_velocity: velocity}}
+  defp reconcile_accepted_action(
+         %{requested_position: [_, _]} = request,
+         %{position: [_, _], velocity: next_velocity} = reply_fields,
+         socket,
+         socket_before_action
+       ) do
+    target_config = action_target_config(socket_before_action, request.target)
+    configured_reconciliation = Map.get(target_config, :reconciliation, %{})
+    mode = Map.get(configured_reconciliation, :mode, request.reconciliation_mode)
+
+    if mode != :client_responsive do
+      {reply_fields, socket}
+    else
+      requested_window = request.reconciliation_window_ms || 0
+
+      reconciliation =
+        Map.merge(
+          %{
+            mode: mode,
+            window_ms: requested_window
+          },
+          configured_reconciliation
+        )
+
+      current_velocity = Map.get(socket_before_action.assigns, :velocity_px_per_second, [0, 0])
+
+      position =
+        LushView.Reconciliation.resolve_position(
+          reconciliation,
+          reply_fields.position,
+          request.requested_position,
+          vector(current_velocity),
+          vector(next_velocity),
+          request.reconciliation_window_ms
+        )
+
+      socket = put_position_assigns(socket, request.target, target_config, position)
+      {Map.put(reply_fields, :position, position), socket}
     end
   end
 
-  defp validate_request(%{"id" => id, "action" => "stop", "target" => target}) do
+  defp reconcile_accepted_action(_request, reply_fields, socket, _socket_before_action),
+    do: {reply_fields, socket}
+
+  defp action_target_config(socket, target) do
+    targets =
+      Map.get(
+        socket.assigns,
+        :action_targets,
+        Map.get(socket.assigns, :lush_action_targets, %{})
+      )
+
+    Map.get(targets, target, %{})
+  end
+
+  defp put_position_assigns(socket, target, target_config, [x, y] = position) do
+    keys =
+      Map.get(target_config, :position_assigns) ||
+        if(Map.has_key?(socket.assigns, :x) and Map.has_key?(socket.assigns, :y),
+          do: [:x, :y]
+        )
+
+    socket =
+      case keys do
+        [x_key, y_key] when is_atom(x_key) and is_atom(y_key) ->
+          socket
+          |> assign(x_key, x)
+          |> assign(y_key, y)
+
+        _invalid_mapping ->
+          socket
+      end
+
+    action_states = Map.get(socket.assigns, :lush_action_states, %{})
+
+    case Map.get(action_states, target) do
+      %{position: _previous_position} = action_state ->
+        action_states = Map.put(action_states, target, Map.put(action_state, :position, position))
+        assign(socket, :lush_action_states, action_states)
+
+      _missing_state ->
+        socket
+    end
+  end
+
+  defp vector(%{x: x, y: y}), do: [x, y]
+  defp vector([x, y]), do: [x, y]
+  defp vector(_velocity), do: [0, 0]
+
+  defp validate_request(
+         %{
+           "id" => id,
+           "action" => "linear",
+           "target" => target,
+           "velocity" => velocity
+         } = params
+       ) do
     with {:ok, id} <- validate_id(id),
-         {:ok, target} <- validate_target(target) do
-      {:ok, %{id: id, action: :stop, target: target}}
+         {:ok, target} <- validate_target(target),
+         {:ok, velocity} <- validate_vector(velocity),
+         {:ok, requested_position} <-
+           validate_optional_vector(Map.get(params, "position"), "invalid_position"),
+         {:ok, reconciliation_window_ms} <-
+           validate_optional_window(Map.get(params, "reconciliation_window_ms")),
+         {:ok, reconciliation_mode} <-
+           validate_optional_mode(Map.get(params, "reconciliation_mode")) do
+      {:ok,
+       %{
+         id: id,
+         action: :linear,
+         target: target,
+         requested_velocity: velocity,
+         requested_position: requested_position,
+         reconciliation_window_ms: reconciliation_window_ms,
+         reconciliation_mode: reconciliation_mode
+       }}
+    end
+  end
+
+  defp validate_request(%{"id" => id, "action" => "stop", "target" => target} = params) do
+    with {:ok, id} <- validate_id(id),
+         {:ok, target} <- validate_target(target),
+         {:ok, requested_position} <-
+           validate_optional_vector(Map.get(params, "position"), "invalid_position"),
+         {:ok, reconciliation_window_ms} <-
+           validate_optional_window(Map.get(params, "reconciliation_window_ms")),
+         {:ok, reconciliation_mode} <-
+           validate_optional_mode(Map.get(params, "reconciliation_mode")) do
+      {:ok,
+       %{
+         id: id,
+         action: :stop,
+         target: target,
+         requested_position: requested_position,
+         reconciliation_window_ms: reconciliation_window_ms,
+         reconciliation_mode: reconciliation_mode
+       }}
     end
   end
 
@@ -204,6 +331,27 @@ defmodule LushView.LushActions do
        do: {:ok, target}
 
   defp validate_target(_target), do: {:error, "invalid_target"}
+
+  defp validate_optional_vector(nil, _reason), do: {:ok, nil}
+
+  defp validate_optional_vector(vector, reason) do
+    case validate_vector(vector) do
+      {:ok, vector} -> {:ok, vector}
+      _invalid_vector -> {:error, reason}
+    end
+  end
+
+  defp validate_optional_window(nil), do: {:ok, nil}
+
+  defp validate_optional_window(window_ms)
+       when is_number(window_ms) and window_ms >= 0 and window_ms == window_ms,
+       do: {:ok, window_ms}
+
+  defp validate_optional_window(_window_ms), do: {:error, "invalid_reconciliation_window"}
+
+  defp validate_optional_mode(nil), do: {:ok, nil}
+  defp validate_optional_mode("client-responsive"), do: {:ok, :client_responsive}
+  defp validate_optional_mode(_mode), do: {:error, "invalid_reconciliation_mode"}
 
   defp validate_vector([x, y]) do
     if valid_number?(x) and valid_number?(y) and abs(x) <= @max_abs_velocity and

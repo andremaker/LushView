@@ -13,6 +13,26 @@ function ignoredTarget(target) {
     target?.isContentEditable
 }
 
+function reportedPosition(target) {
+  const attributes = (target?.getAttribute?.("phx-extrapolate") || "").trim().split(/\s+/).filter(Boolean)
+  if (attributes.length !== 2) return null
+  const values = attributes.map(attribute => target.getAttribute(attribute))
+  if (values.some(value => value === null)) return null
+  const position = values.map(Number)
+  return position.every(Number.isFinite) ? position : null
+}
+
+function reconciliationWindow(target) {
+  const value = target?.getAttribute?.("phx-reconcile-snap-window-ms")
+  if (value === null || value === undefined || value === "") return null
+  const windowMs = Number(value)
+  return Number.isFinite(windowMs) && windowMs >= 0 ? windowMs : null
+}
+
+function reconciliationMode(target) {
+  return target?.getAttribute?.("phx-reconcile-mode") || null
+}
+
 export function createLushKeyboardVectorsHook({
   keys = DEFAULT_KEYS,
   speed = 180,
@@ -48,17 +68,23 @@ export function createLushKeyboardVectorsHook({
           ? [0, 0]
           : [x / magnitude * speedPxPerSecond, y / magnitude * speedPxPerSecond]
         const id = `lush-key-${Date.now()}-${nextRequestId++}`
+        const element = targetElement()
+        const position = reportedPosition(element)
+        const reconciliationWindowMs = reconciliationWindow(element)
+        const reconciliationModeValue = reconciliationMode(element)
         const payload = {
           id,
           action,
           target,
           ...(action === "linear" ? {velocity: vector} : {}),
+          ...(position ? {position} : {}),
+          ...(reconciliationWindowMs !== null ? {reconciliation_window_ms: reconciliationWindowMs} : {}),
+          ...(reconciliationModeValue ? {reconciliation_mode: reconciliationModeValue} : {}),
         }
         for (const [previousId, previousElement] of pendingPreviews) {
           resolveLinearActionPreview?.(previousElement, previousId, false)
         }
         pendingPreviews.clear()
-        const element = targetElement()
         const previewed = Boolean(element && previewLinearAction?.(element, id, vector))
         if (previewed) pendingPreviews.set(id, element)
         try {

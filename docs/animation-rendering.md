@@ -101,17 +101,30 @@ ordinary server samples. It compares the client prediction with the server
 course projected from each timestamp. Samples within the configured snap
 distance do not restart or pull the client course. A gap over the threshold
 restarts prediction from the server course. A zero-velocity stop invalidates
-the moving course and starts a bounded correction toward the stopped server
-position. That correction keeps its original deadline when more samples arrive,
-so frequent updates do not extend it indefinitely.
+the moving course. The action request includes the target's current rendered
+position and configured snap window. The LiveView callback can move its state to
+that reported position when it is within tolerance; when the report is outside
+tolerance, the server keeps its position and the renderer corrects the client
+toward it. Corrections keep their original deadline when more samples arrive,
+so frequent updates do not extend them indefinitely.
 
-This mode changes presentation only. The server continues to own motion state;
-the browser does not replay input history, validate collisions, or make a
-client-reported position authoritative. The LushActions LiveView hook synchronizes a monotonic server clock while a
-view is mounted. It samples every 500 ms for five seconds, then every 30 seconds,
-and uses the shortest round trip from the past five minutes after at least two
-replies. Rendering and actions continue using the arrival estimate while the
-exchange runs. It restarts the exchange after reconnecting. Each hook
+The target declares its reconciliation mode and snap window. In
+`:client_responsive` mode, `LushView.LushActions` resolves the accepted
+callback's server position against the validated client-reported position,
+using the velocity before and after the action. The library updates the
+LiveView's `:x` and `:y` assigns when present, or the two assign names selected
+by `position_assigns` in that target's `:action_targets` entry. The same
+resolved position is returned to the renderer, so the browser and server begin
+from one result.
+
+The server remains responsible for validating actions. The library accepts the
+reported position only within the time-derived tolerance; otherwise it keeps
+the server position and the renderer corrects the client. The LushActions
+LiveView hook synchronizes a monotonic server clock
+while a view is mounted. It samples every 500 ms for five seconds, then every 30
+seconds, and uses the shortest round trip from the past five minutes after at
+least two replies. Rendering and actions continue using the arrival estimate
+while the exchange runs. It restarts the exchange after reconnecting. Each hook
 keeps its own estimate. Once synchronized, responsive samples are projected from
 their server timestamp to estimated current server time, including time in
 transit. Before the first valid reply, they retain the renderer's per-element

@@ -28,6 +28,26 @@ function parseVelocity(control) {
   return velocity.every(Number.isFinite) ? velocity : null
 }
 
+function reportedPosition(target) {
+  const attributes = (target?.getAttribute?.("phx-extrapolate") || "").trim().split(/\s+/).filter(Boolean)
+  if (attributes.length !== 2) return null
+  const values = attributes.map(attribute => target.getAttribute(attribute))
+  if (values.some(value => value === null)) return null
+  const position = values.map(Number)
+  return position.every(Number.isFinite) ? position : null
+}
+
+function reconciliationWindow(target) {
+  const value = target?.getAttribute?.("phx-reconcile-snap-window-ms")
+  if (value === null || value === undefined || value === "") return null
+  const windowMs = Number(value)
+  return Number.isFinite(windowMs) && windowMs >= 0 ? windowMs : null
+}
+
+function reconciliationMode(target) {
+  return target?.getAttribute?.("phx-reconcile-mode") || null
+}
+
 function targetFor(root, id) {
   if (!id) return null
   if (root.id === id) return root
@@ -138,6 +158,9 @@ export function createLushActionsHook({
         const velocity = action === "linear" ? parseVelocity(control) : [0, 0]
         if (!target || !velocity) return
 
+        const position = reportedPosition(target)
+        const reconciliationWindowMs = reconciliationWindow(target)
+        const reconciliationModeValue = reconciliationMode(target)
         const id = requestId()
         event.preventDefault()
         for (const [priorId, request] of pending) {
@@ -156,6 +179,9 @@ export function createLushActionsHook({
         try {
           const payload = {id, action, target: target.id}
           if (action === "linear") payload.velocity = velocity
+          if (position) payload.position = position
+          if (reconciliationWindowMs !== null) payload.reconciliation_window_ms = reconciliationWindowMs
+          if (reconciliationModeValue) payload.reconciliation_mode = reconciliationModeValue
           hook.pushEvent(ACTION_EVENT, payload, reply => {
             if (destroyed || !reply || reply.id !== id) return
             finish(id, reply.accepted === true)
