@@ -1,9 +1,5 @@
 const activeElements = new Map()
 const elementStates = new WeakMap()
-const MAX_BUFFER_MS = 1000
-const MAX_EXTRAPOLATION_MS = 5000
-const MAX_CORRECTION_MS = 10_000
-const MAX_SAMPLES = 32
 let frameHandle = null
 const serverClockOffsets = new WeakMap()
 let fallbackServerClockOffset = null
@@ -73,9 +69,9 @@ function declarations(element) {
   return attributes
 }
 
-function numericOption(element, name, fallback, maximum) {
+function numericOption(element, name, fallback) {
   const value = Number(element.getAttribute(name) || fallback)
-  return Number.isFinite(value) ? Math.max(0, Math.min(maximum, value)) : fallback
+  return Number.isFinite(value) ? Math.max(0, value) : fallback
 }
 
 function interpolateNumbers(from, to, amount) {
@@ -430,7 +426,6 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
   } else {
     state.samples.push({timestamp, values})
   }
-  if (state.samples.length > MAX_SAMPLES) state.samples.splice(0, state.samples.length - MAX_SAMPLES)
 
   state.timestamped = true
   state.timestamp = timestamp
@@ -442,20 +437,19 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
     : state.offset === null || clientResponsive
       ? now - timestamp
       : Math.min(state.offset, now - timestamp)
-  state.buffer = numericOption(element, "phx-temporal-buffer", clientResponsive ? 0 : 80, MAX_BUFFER_MS)
-  state.maxExtrapolation = numericOption(element, "phx-temporal-max-extrapolation", 100, MAX_EXTRAPOLATION_MS)
-  state.correctionDuration = numericOption(element, "phx-reconcile-duration", clientResponsive ? 350 : 150, MAX_CORRECTION_MS)
+  state.buffer = numericOption(element, "phx-temporal-buffer", clientResponsive ? 0 : 80)
+  state.maxExtrapolation = numericOption(element, "phx-temporal-max-extrapolation", 100)
+  state.correctionDuration = numericOption(element, "phx-reconcile-duration", clientResponsive ? 350 : 150)
   const previousSpeed = state.lastSpeedMagnitude
   const currentSpeed = speedFromSnapshot(state, values)
   state.lastSpeedMagnitude = currentSpeed
-  const snapWindowMs = numericOption(element, "phx-reconcile-snap-window-ms", 500, MAX_CORRECTION_MS)
+  const snapWindowMs = numericOption(element, "phx-reconcile-snap-window-ms", 500)
   const responsiveThreshold = Math.max(20, Math.max(previousSpeed, currentSpeed) * snapWindowMs / 1000)
   const courseId = element.getAttribute("data-lush-action-id")
   state.correctionThreshold = numericOption(
     element,
     "phx-reconcile-snap-threshold",
     clientResponsive ? responsiveThreshold : 5,
-    1_000_000,
   )
 
   const cursor = now - state.offset - state.buffer
@@ -645,7 +639,7 @@ export function preserveTemporalAttributes(from, to, now = performance.now()) {
     }
 
     if (incoming !== track.authoritative) {
-      const duration = numericOption(to, "phx-temporal-duration", 150, MAX_CORRECTION_MS)
+      const duration = numericOption(to, "phx-temporal-duration", 150)
       track.from = currentNumbers
       track.to = incomingNumbers
       track.format = current || incoming
@@ -686,8 +680,7 @@ export function previewLinearAction(element, requestId, velocityPxPerSecond, now
     limitMs: numericOption(
       element,
       "phx-reconcile-preview-limit",
-      clientResponsive ? 1500 : MAX_EXTRAPOLATION_MS,
-      MAX_EXTRAPOLATION_MS,
+      clientResponsive ? 1500 : 5000,
     ),
   }
   schedule(element, state)

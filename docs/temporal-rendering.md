@@ -39,15 +39,14 @@ crossing rule. Other bounded values are clamped to their declared interval.
 
 For timestamped elements, the browser estimates a server clock offset from
 sample arrivals and renders behind that estimate by `phx-temporal-buffer`
-(default 80 ms; maximum 1000 ms). It keeps at most 32 samples. Explicit vector
-extrapolation is capped by `phx-temporal-max-extrapolation` (default 100 ms;
-maximum 5000 ms). This is a prediction horizon, not a time-to-wall value. No
+(default 80 ms). Explicit vector
+extrapolation is capped by `phx-temporal-max-extrapolation` (default 100 ms). This is a prediction horizon, not a time-to-wall value. No
 clock synchronization protocol is implied: the offset is a
 per-element minimum-arrival estimate.
 
 `phx-reconcile="cx cy"` adds a temporary visual offset when a new snapshot is
 close to the current presentation. The offset decays over
-`phx-reconcile-duration` (default 150 ms; maximum 10 s); discrepancies larger
+`phx-reconcile-duration` (default 150 ms); discrepancies larger
 than `phx-reconcile-snap-threshold` (default 5 px) snap to the timeline. This
 is visual continuity, not input replay or simulation reconciliation.
 
@@ -85,12 +84,12 @@ configurable on the element:
 
 - `phx-temporal-buffer` is milliseconds. The demo sets it to `0` so it follows
 the current course without the ordinary 80 ms display delay.
-- `phx-reconcile-duration` is milliseconds, capped at 10 seconds. It controls
+- `phx-reconcile-duration` is milliseconds. It controls
 correction when a course ends or changes.
-- `phx-reconcile-preview-limit` is milliseconds, capped at 5000 ms. It bounds
+- `phx-reconcile-preview-limit` is milliseconds. It bounds
 local projection while a request waits for a matching render. Declared
 `phx-temporal-bounds` also clamp every preview frame.
-- `phx-reconcile-snap-window-ms` is milliseconds, capped at 10 seconds. In this
+- `phx-reconcile-snap-window-ms` is milliseconds. In this
 mode, the default snap distance is the greater of 20 px and the larger of the
 previous or incoming speed multiplied by this window. Speeds use px/s, so the
 result is pixels. `phx-reconcile-snap-threshold` can override that distance in
