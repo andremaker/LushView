@@ -156,7 +156,7 @@ export function createLushKeyboardVectorsHook({
           resolveLinearActionPreview?.(previousElement, previousId, false)
         }
         pendingPreviews.clear()
-        const previewed = Boolean(element && previewLinearAction?.(element, id, vector))
+        const previewed = Boolean(element && previewLinearAction?.(element, id, vector, positionTimestampMs, speedPxPerSecond))
         if (previewed) pendingPreviews.set(id, element)
         try {
           this.pushEvent(ACTION_EVENT, payload, reply => {

@@ -499,8 +499,8 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
   if (currentSpeed > 0 || !isClientResponsive) state.lastSpeedMagnitude = currentSpeed
   const snapWindowMs = numericOption(element, "lush-reconcile-snap-window-ms", 500)
   const fallbackSpeed = Math.max(previousSpeed, currentSpeed)
-  const baseSpeed = numericOption(element, "lush-base-speed", fallbackSpeed)
-  const responsiveThreshold = element.getAttribute("lush-base-speed") !== null
+  const baseSpeed = numericOption(element, "lush-base-speed", state.inputBaseSpeed ?? fallbackSpeed)
+  const responsiveThreshold = state.inputBaseSpeed != null || element.getAttribute("lush-base-speed") !== null
     ? baseSpeed * snapWindowMs / 1000
     : Math.max(20, fallbackSpeed * snapWindowMs / 1000)
   const actionCourseId = element.getAttribute("data-lush-action-id")
@@ -512,16 +512,12 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
 
   const cursor = now - state.offset - state.buffer
   const preview = state.linearPreview
-  const pendingStop = isClientResponsive && preview?.velocity.every(value => value === 0)
-  const activeActionCoursePrediction = isClientResponsive
-    ? state.heldPosition ?? state.coursePrediction
+  const tracked = isClientResponsive
+    ? preview ?? state.heldPosition ?? state.coursePrediction
     : null
 
-  if (pendingStop || activeActionCoursePrediction) {
-    const tracked = pendingStop ? preview : activeActionCoursePrediction
-    const predictedPosition = pendingStop ? preview.position : state.heldPosition
-      ? state.heldPosition.position
-      : advanceActionCoursePrediction(element, activeActionCoursePrediction, now)
+  if (tracked) {
+    const predictedPosition = evaluateActionCourse(element, tracked, now, tracked.limitMs).position
     const serverPosition = []
 
     for (const attribute of tracked.attributes) {
@@ -539,12 +535,11 @@ function addTimestampedSnapshot(state, element, timestamp, values, presentation,
 
     const divergence = Math.hypot(...predictedPosition.map((value, index) => value - serverPosition[index]))
     if (divergence > state.correctionThreshold) {
-      if (pendingStop) {
-        preview.position = serverPosition
-      } else {
-        activeActionCoursePrediction.position = serverPosition
-        activeActionCoursePrediction.timestamp = now
+      if (tracked === preview) {
+        preview.limitMs = Math.max(0, preview.limitMs - Math.max(0, now - preview.timestamp))
       }
+      tracked.position = serverPosition
+      tracked.timestamp = now
       state.corrections.clear()
     }
 
@@ -793,7 +788,7 @@ export function logicalBounds(element) {
 }
 
 /** Start a temporary linear projection over the target's declared coordinates. */
-export function previewLinearAction(element, requestId, velocityPxPerSecond, now = performance.now()) {
+export function previewLinearAction(element, requestId, velocityPxPerSecond, now = performance.now(), inputBaseSpeed) {
   if (!element || typeof requestId !== "string" || !Array.isArray(velocityPxPerSecond) ||
       velocityPxPerSecond.length !== 2 || !velocityPxPerSecond.every(Number.isFinite)) return false
 
@@ -809,6 +804,7 @@ export function previewLinearAction(element, requestId, velocityPxPerSecond, now
   if (origin.some(value => !value || value.length !== 1)) return false
 
   const isClientResponsive = clientResponsive(element)
+  state.inputBaseSpeed = inputBaseSpeed
   state.linearPreview = {
     ...linearActionCourse(requestId, attributes, origin.map(value => value[0]), [...velocityPxPerSecond], now),
     original: attributes.map(attribute => element.getAttribute(attribute)),
