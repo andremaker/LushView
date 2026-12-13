@@ -246,4 +246,100 @@ assert.equal(root.listeners.size, 0)
   assert.equal(instance.pushEvent, originalPush)
 }
 
-console.log("Lush action delegation, payload, rejection, and cleanup checks passed")
+{
+  const root = rootWith(element("control"), element("target"))
+  const eventHandlers = new Map()
+  const pushed = []
+  const actorStates = []
+  let now = 1000
+  const clock = mock.method(performance, "now", () => now)
+  const hook = {
+    el: root,
+    handleEvent(name, callback) {
+      eventHandlers.set(name, callback)
+      return name
+    },
+    removeHandleEvent(name) {
+      eventHandlers.delete(name)
+    },
+    pushEvent(name, payload, callback) {
+      pushed.push({name, payload})
+      callback?.({server_time_ms: now})
+    },
+  }
+  const lifecycle = createLushActionsHook({
+    onActorState(actor, state, meta) { actorStates.push({actor, state, meta}) },
+    actorSnapThreshold: 1,
+    actorReportIntervalMs: 100,
+  })
+
+  try {
+    lifecycle.mounted.call(hook)
+    const receiveSnapshot = eventHandlers.get("lush:actor_snapshot")
+    assert.equal(typeof receiveSnapshot, "function", "existing LushActions hook receives actor snapshots")
+
+    receiveSnapshot({
+      actor: "pilot",
+      sampled_at_ms: 1000,
+      values: {x: 10, y: 20},
+      change_rates: {x: 0, y: 0},
+      change_rate_bases: {x: 100, y: 100},
+      boundaries: {x: [0, 100], y: [0, 100]},
+      vectors: {position: ["x", "y"]},
+      reconciliation: "client_responsive",
+    })
+
+    assert.equal(actorStates.length, 1)
+    assert.deepEqual(actorStates[0].state.values, {x: 10, y: 20})
+    assert.equal(pushed.some(event => event.name === "lush:actor_sample"), false,
+      "receiving a server snapshot does not start a report feedback loop")
+    assert.equal(hook._lushActions.reportActorSample("pilot"), true,
+      "input hooks can explicitly report a local actor state")
+    assert.equal(pushed.at(-1).name, "lush:actor_sample")
+    assert.equal(pushed.at(-1).payload.actor, "pilot")
+    assert.deepEqual(pushed.at(-1).payload.values, {x: 10, y: 20})
+    assert.equal(Number.isFinite(pushed.at(-1).payload.position_age_ms), true,
+      "reports use transit-age fallback until clock synchronization completes")
+    assert.equal(hook._lushActions.reportActorSample("pilot"), false,
+      "reports are throttled by the configured minimum interval")
+
+    now = 1200
+    receiveSnapshot({
+      actor: "pilot",
+      sampled_at_ms: 1200,
+      values: {x: 12, y: 20},
+      change_rates: {x: 0, y: 0},
+      change_rate_bases: {x: 100, y: 100},
+      boundaries: {x: [0, 100], y: [0, 100]},
+      vectors: {position: ["x", "y"]},
+      reconciliation: "client_responsive",
+    })
+    assert.equal(actorStates.length, 2)
+    assert.deepEqual(actorStates[1].state.values, {x: 12, y: 20},
+      "the next server sample snaps only after exceeding the vector threshold")
+    assert.equal(pushed.filter(event => event.name === "lush:actor_sample").length, 1,
+      "a later server snapshot still does not report automatically")
+
+    receiveSnapshot({
+      actor: "pilot",
+      sampled_at_ms: 1100,
+      values: {x: 99, y: 99},
+      change_rates: {x: 0, y: 0},
+      change_rate_bases: {x: 100, y: 100},
+      boundaries: {x: [0, 100], y: [0, 100]},
+      vectors: {position: ["x", "y"]},
+      reconciliation: "client_responsive",
+    })
+    assert.equal(actorStates.length, 2, "stale actor snapshots are ignored")
+    assert.equal(hook._lushActions.reportActorSample("pilot"), true)
+    assert.equal(pushed.filter(event => event.name === "lush:actor_sample").length, 2)
+  } finally {
+    lifecycle.destroyed.call(hook)
+    clock.mock.restore()
+  }
+
+  assert.equal(eventHandlers.has("lush:actor_snapshot"), false,
+    "hook teardown removes the actor snapshot listener")
+}
+
+console.log("Lush action delegation, actor snapshots, and cleanup checks passed")

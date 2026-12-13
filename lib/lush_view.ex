@@ -70,7 +70,8 @@ defmodule LushView do
         {actor_name, actor_values}
       end)
 
-    assign(socket, assign_name, Map.merge(current, additions))
+    socket = assign(socket, assign_name, Map.merge(current, additions))
+    LushView.ActorRuntime.initialize(socket, config, assign_name)
   end
 
   def lush(_socket, _options, _opts),

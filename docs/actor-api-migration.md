@@ -104,6 +104,13 @@ the server pursues the client target at the applicable base rate. Pursuit
 applies regardless of whether either side is currently moving, and proceeds
 toward the target even when the server is ahead.
 
+Reconcile attributes together only when they belong to the same declared
+vector. Assess each vector independently using the resultant magnitude of its
+divergence, as agreed for the existing reconciliation mode. Avoid grouping
+attributes with incompatible units, such as pixel position and opacity, in one
+reconciled vector: their combined magnitude has no consistent meaning. A more
+general comparison policy can be designed later.
+
 Logical values, rates, courses, and reconciliation are independent of the DOM.
 An adapter maps named values to HTML, SVG, or another renderer. A component
 decides what the values mean visually. Server state and timestamps must be

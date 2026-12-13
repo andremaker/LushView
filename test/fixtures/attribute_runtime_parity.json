@@ -1,0 +1,40 @@
+{
+  "cases": [
+    {
+      "name": "advances independent bounded and unbounded attributes",
+      "initial_values": {"x": 100, "opacity": 0.75, "score": 7},
+      "change_rates": {"x": 50, "opacity": -0.25, "score": 2},
+      "boundaries": {"x": [0, 200], "opacity": [0, 1]},
+      "elapsed_ms": 1000,
+      "expected_values": {"x": 150, "opacity": 0.5, "score": 9},
+      "expected_change_rates": {"x": 50, "opacity": -0.25, "score": 2}
+    },
+    {
+      "name": "clears rates pointing outward from either boundary",
+      "initial_values": {"left": 0, "top": 1, "interior": 0},
+      "change_rates": {"left": -2, "top": 1, "interior": 0.5},
+      "boundaries": {"left": [0, 10], "top": [0, 1], "interior": [0, 10]},
+      "elapsed_ms": 1000,
+      "expected_values": {"left": 0, "top": 1, "interior": 0.5},
+      "expected_change_rates": {"left": 0, "top": 0, "interior": 0.5}
+    },
+    {
+      "name": "stops at a boundary reached during the sample",
+      "initial_values": {"x": 90},
+      "change_rates": {"x": 20},
+      "boundaries": {"x": [0, 100]},
+      "elapsed_ms": 1000,
+      "expected_values": {"x": 100},
+      "expected_change_rates": {"x": 0}
+    },
+    {
+      "name": "supports fractional elapsed milliseconds without changing rate",
+      "initial_values": {"level": 3.5},
+      "change_rates": {"level": -2},
+      "boundaries": {},
+      "elapsed_ms": 250,
+      "expected_values": {"level": 3},
+      "expected_change_rates": {"level": -2}
+    }
+  ]
+}

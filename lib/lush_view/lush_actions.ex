@@ -15,6 +15,7 @@ defmodule LushView.LushActions do
   import Phoenix.LiveView, only: [attach_hook: 4]
 
   alias LushView.ActionCourse
+  alias LushView.ActorRuntime
   alias LushView.MotionVector
 
   @runtime_key :lush_view
@@ -30,12 +31,23 @@ defmodule LushView.LushActions do
   @max_abs_velocity 100_000
   @pursuit_tick_ms 16
   @default_action_tick_interval_ms 100
+  @default_actor_tick_interval_ms 100
 
   @doc "Attach the reserved action event handler from a LiveView `on_mount`."
   def on_mount(:default, params, session, socket),
-    do: on_mount({:default, @default_render_assign}, params, session, socket)
+    do:
+      on_mount(
+        {:default, @default_render_assign, @default_actor_tick_interval_ms},
+        params,
+        session,
+        socket
+      )
 
   def on_mount({:default, render_assign}, _params, _session, socket)
+      when is_atom(render_assign) and not is_nil(render_assign),
+      do: on_mount({:default, render_assign, @default_actor_tick_interval_ms}, %{}, %{}, socket)
+
+  def on_mount({:default, render_assign, actor_tick_interval_ms}, _params, _session, socket)
       when is_atom(render_assign) and not is_nil(render_assign) do
     socket =
       socket
@@ -70,12 +82,13 @@ defmodule LushView.LushActions do
           {:cont, socket}
       end)
 
-    {:cont, socket}
+    {:cont, ActorRuntime.attach(socket, tick_interval_ms: actor_tick_interval_ms)}
   end
 
   def on_mount(options, _params, _session, socket) when is_list(options) do
     render_assign = Keyword.get(options, :assign, @default_render_assign)
-    on_mount({:default, render_assign}, %{}, %{}, socket)
+    actor_tick_interval_ms = Keyword.get(options, :actor_tick_interval_ms, @default_actor_tick_interval_ms)
+    on_mount({:default, render_assign, actor_tick_interval_ms}, %{}, %{}, socket)
   end
 
   @doc """

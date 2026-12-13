@@ -6,6 +6,7 @@ import {
   registerActionCourse,
   setServerClockOffset,
 } from "./lush_renderer.js"
+import {createActorAdapter} from "./lush_actor_runtime.js"
 
 const ACTION_EVENT = "lush:action"
 const PREVIEW_TIMEOUT_MS = 10_000
@@ -75,6 +76,10 @@ function emitMovementTelemetry(element, phase, event, payload) {
 export function createLushActionsHook({
   previewLinearAction,
   resolveLinearActionPreview,
+  actorAdapter: providedActorAdapter,
+  onActorState,
+  actorSnapThreshold,
+  actorReportIntervalMs = 0,
 }) {
   return {
     mounted() {
@@ -82,6 +87,12 @@ export function createLushActionsHook({
       const hook = this
       const root = this.el
       const originalPushEvent = hook.pushEvent
+      if (!Number.isFinite(actorReportIntervalMs) || actorReportIntervalMs < 0) {
+        throw new TypeError("actorReportIntervalMs must be a nonnegative finite number")
+      }
+      const actorAdapter = providedActorAdapter || createActorAdapter({
+        onState: onActorState,
+      })
       const controller = globalThis.document?.createElement?.("span") || null
       if (controller) {
         controller.id = `${root.id || "lush-view"}-controller`
@@ -105,6 +116,10 @@ export function createLushActionsHook({
       let clockSyncStarted = false
       let clockSyncTimer = null
       let estimatedOneWayMs = 0
+      let estimatedServerMinusClientMs = null
+      let actorSnapshotSeen = false
+      let actorSnapshotRef = null
+      const lastActorReports = new Map()
       const courses = new Map()
 
       function actionCourseElements() {
@@ -165,9 +180,54 @@ export function createLushActionsHook({
         pending.delete(id)
       }
 
+      function receiveActorSnapshot(snapshot) {
+        if (destroyed) return
+        actorSnapshotSeen = true
+        if (!clockSyncStarted) syncClock()
+
+        const result = actorAdapter.receiveSnapshot(snapshot, {
+          clientNowMs: performance.now(),
+          serverMinusClientMs: estimatedServerMinusClientMs,
+          ...(actorSnapThreshold === undefined ? {} : {threshold: actorSnapThreshold}),
+        })
+
+        if (result.accepted && providedActorAdapter && typeof onActorState === "function") {
+          onActorState(snapshot.actor, result.state, result)
+        }
+      }
+
+      function reportActorSample(actor) {
+        if (destroyed || typeof hook.pushEvent !== "function") return false
+        const now = performance.now()
+        const state = actorAdapter.getState(actor, now)
+        if (!state) return false
+        const previousReport = lastActorReports.get(actor)
+        if (previousReport !== undefined && now - previousReport < actorReportIntervalMs) return false
+
+        const payload = {
+          actor,
+          sampled_at_ms: now,
+          values: state.values,
+          change_rates: state.changeRates,
+        }
+        if (estimatedServerMinusClientMs !== null) {
+          payload.position_server_timestamp_ms = now + estimatedServerMinusClientMs
+        } else {
+          payload.position_age_ms = estimatedOneWayMs
+        }
+
+        try {
+          hook.pushEvent("lush:actor_sample", payload)
+          lastActorReports.set(actor, now)
+          return true
+        } catch (_error) {
+          return false
+        }
+      }
+
       function syncClock() {
         if (destroyed || typeof hook.pushEvent !== "function" ||
-            (!root.querySelector?.('[lush-reconcile-mode="client-responsive"]') && !hasActionCourses())) return
+            (!actorSnapshotSeen && !root.querySelector?.('[lush-reconcile-mode="client-responsive"]') && !hasActionCourses())) return
         clockSyncStarted = true
         clearTimeout(clockSyncTimer)
         const generation = ++clockSyncGeneration
@@ -189,6 +249,7 @@ export function createLushActionsHook({
               }
               if (measurements.length >= 2) {
                 const best = measurements.reduce((a, b) => a.rtt <= b.rtt ? a : b)
+                estimatedServerMinusClientMs = best.offset
                 setServerClockOffset(best.offset, clockScope)
                 estimatedOneWayMs = best.rtt / 2
               }
@@ -208,6 +269,8 @@ export function createLushActionsHook({
         destroyed = true
         clockSyncGeneration++
         clearTimeout(clockSyncTimer)
+        if (actorSnapshotRef) hook.removeHandleEvent?.(actorSnapshotRef)
+        actorSnapshotRef = null
         for (const element of courses.keys()) registerActionCourse(element, null)
         courses.clear()
         setServerClockOffset(null, clockScope)
@@ -223,6 +286,7 @@ export function createLushActionsHook({
           if (request.previewed) resolveLinearActionPreview(request.target, id, false)
         }
         pending.clear()
+        lastActorReports.clear()
       }
 
       function getPositionTiming() {
@@ -282,13 +346,21 @@ export function createLushActionsHook({
         }
       }
 
-      this._lushActions = {cleanup, syncClock, discoverActionCourses, needsClockSync: () => !clockSyncStarted}
+      this._lushActions = {
+        cleanup,
+        syncClock,
+        discoverActionCourses,
+        needsClockSync: () => !clockSyncStarted,
+        actorAdapter,
+        reportActorSample,
+      }
       root.__lushPositionTiming = getPositionTiming
       rootCleanups.set(root, cleanup)
       root.addEventListener("click", onClick)
       discoverActionCourses()
       syncClock()
       root.addEventListener("lush:action:handoff", onHandoff)
+      actorSnapshotRef = hook.handleEvent?.("lush:actor_snapshot", receiveActorSnapshot) || null
     },
 
     updated() {
