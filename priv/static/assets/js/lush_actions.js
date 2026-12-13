@@ -8,6 +8,13 @@ import {
 } from "./lush_renderer.js"
 import {createActorAdapter} from "./lush_actor_runtime.js"
 import {createActorRenderer} from "./lush_actor_renderer.js"
+import {
+  installLushPublicInterface,
+  publishActorState,
+  removeActorView,
+} from "./lush_public_interface.js"
+
+if (globalThis.window) installLushPublicInterface(globalThis.window)
 
 const ACTION_EVENT = "lush:action"
 const PREVIEW_TIMEOUT_MS = 10_000
@@ -88,12 +95,14 @@ export function createLushActionsHook({
       const hook = this
       const root = this.el
       const originalPushEvent = hook.pushEvent
+      const publicWindow = globalThis.window
+      if (publicWindow) installLushPublicInterface(publicWindow)
       if (!Number.isFinite(actorReportIntervalMs) || actorReportIntervalMs < 0) {
         throw new TypeError("actorReportIntervalMs must be a nonnegative finite number")
       }
-      const actorAdapter = providedActorAdapter || createActorAdapter({
-        onState: onActorState,
-      })
+      const actorAdapter = typeof providedActorAdapter === "function"
+        ? providedActorAdapter(root)
+        : providedActorAdapter || createActorAdapter({onState: onActorState})
       const actorRenderer = createActorRenderer({
         root,
         getActorState: (actor, nowMs) => actorAdapter.getState(actor, nowMs),
@@ -204,6 +213,27 @@ export function createLushActionsHook({
         if (result.accepted && providedActorAdapter && typeof onActorState === "function") {
           onActorState(snapshot.actor, result.state, result)
         }
+        if (result.accepted && publicWindow) {
+          publishActorState(publicWindow, root, snapshot.actor,
+            nowMs => actorAdapter.getState(snapshot.actor, nowMs), {
+              config: {
+                changeRateBases: snapshot.change_rate_bases,
+                boundaries: snapshot.boundaries,
+                vectors: snapshot.vectors,
+                reconciliation: snapshot.reconciliation,
+                course: snapshot.course,
+              },
+              server: {
+                sample: result.serverSample,
+                projectedValues: result.projectedServerValues,
+                vectorActions: result.vectorActions,
+              },
+              controls: {
+                definitions: snapshot.controls,
+                inputs: snapshot.control_inputs,
+              },
+            })
+        }
         if (result.accepted) actorRenderer.render(snapshot.actor, performance.now())
         updateKeyboardAvailability()
       }
@@ -242,6 +272,12 @@ export function createLushActionsHook({
         const now = performance.now()
         const result = actorAdapter.applyControlInput(actor, control, input, now)
         if (!result?.accepted) return false
+        if (publicWindow) {
+          publishActorState(publicWindow, root, actor,
+            nowMs => actorAdapter.getState(actor, nowMs), {
+              lastInput: {control, input, sampledAtMs: now},
+            })
+        }
         actorRenderer.render(actor, now)
         const payload = {
           actor,
@@ -411,6 +447,7 @@ export function createLushActionsHook({
         if (actorSnapshotRef) hook.removeHandleEvent?.(actorSnapshotRef)
         actorSnapshotRef = null
         actorRenderer.destroy()
+        if (publicWindow) removeActorView(publicWindow, root)
         for (const element of courses.keys()) registerActionCourse(element, null)
         courses.clear()
         setServerClockOffset(null, clockScope)

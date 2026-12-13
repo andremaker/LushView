@@ -6,6 +6,33 @@ with the backend according to the reconciliation mode you choose. Animations
 can respond immediately to an action while LiveView continues to update the
 underlying state.
 
+## Browser framework interface
+
+When the `LushActions` hook is loaded, LushView exposes its browser API
+as `window.LushView` (also available as `globalThis.LushView`). The
+interface groups capabilities under namespaces. Actor state is currently
+available through `actors`, and framework notifications through `events`:
+
+```js
+const view = document.querySelector("#movement-input-live")
+const actor = window.LushView.actors.get("circle", {within: view})
+
+console.log(actor.state.values)
+console.log(actor.config.boundaries)
+console.log(actor.server.sample)
+
+const unsubscribe = window.LushView.events.on("actor:update", ({root, actor}) => {
+  if (root === view) console.log(actor.state.values)
+})
+```
+
+`actors.get(name, {within})` scopes names to a mounted LiveView root. Omitting
+`within` returns an actor only when its name is unique across mounted views.
+Returned data is read-only. `actors.list({within})` reads all actors in one
+view. `events.on` returns an unsubscribe function; actor updates include
+accepted server samples and local control changes. A LiveView's actors are
+removed from the interface when its Lush hook is destroyed.
+
 ## Renderer-independent movement API
 
 The JavaScript runtime in `priv/static/assets/js/lush_movement.js` can be

@@ -137,26 +137,37 @@ general comparison policy can be designed later.
 Logical values, rates, courses, and reconciliation are independent of the DOM.
 Actor values and metadata are available through LiveView change tracking under
 the configurable assign; library runtime state remains namespaced in socket
-private state. Component props alone do not provide a renderer binding. The
-library still needs a binding component/adapter contract that connects a named
-actor attribute to an HTML, SVG, or other renderer target and applies browser
-samples automatically.
+private state. A component uses `LushView.actor_bindings/2` to connect actor
+attributes to its HTML or SVG attributes; the browser renderer then presents
+actor state through those bindings while leaving application values and
+component structure independent.
 
-### Renderer binding contract to implement
+### Browser framework interface
+
+Lush exposes its browser API as `window.LushView` (also reachable through
+`globalThis.LushView`). The interface is organized by framework capability;
+actor state is its first public namespace. `actors.get(name, {within})` and
+`actors.list({within})` provide read-only current state, actor configuration,
+latest server sample, projected server values, reconciliation decisions, and
+control metadata. `within` scopes actor names to a mounted LiveView root so
+different views may use the same actor name. `events.on("actor:update", fn)`
+subscribes to accepted server samples and local control changes, and returns an
+unsubscribe function. The interface removes a view's actors when its hook is
+destroyed. Demo telemetry and application integrations should read this API
+instead of adding framework state to rendered DOM elements.
+
+### Renderer binding contract
 
 Keep actor declarations renderer-independent. Put renderer mappings on the
 rendered component instance, where the element type and visual meaning are
-known. The library binding must identify the actor and map each named actor
-attribute to an element attribute or property. It must support server rendered
-initial values and route the browser actor adapter's projected values to the
-same bindings without application supplied `onActorState` DOM callbacks.
+known. `LushView.actor_bindings/2` identifies the actor and maps each named
+actor attribute to an element attribute. It supports server rendered initial
+values and routes browser actor values to the same bindings without
+application-supplied `onActorState` DOM callbacks.
 
-The library renderer must present local updates through `requestAnimationFrame`
-while preserving LiveView's authoritative attribute cache during server
-patches. Each binding must keep its own presentation state while sharing the
-actor's logical runtime, so multiple bound elements do not create duplicate
-actor state. The final component syntax and mapping serialization are not fixed
-by this spec; settle and test them before documenting a public syntax.
+The library renderer presents local updates through `requestAnimationFrame`
+and preserves the current presentation value during LiveView patches. Multiple
+bound elements share the actor's logical runtime and receive the same values.
 
 ## Migration and verification
 
@@ -169,7 +180,7 @@ by this spec; settle and test them before documenting a public syntax.
 4. Add control bindings and availability, preserving partial vector input and
    enforcing matching normalization on both sides.
 5. Connect initial and replacement courses to named attributes and boundaries.
-6. Add the library-owned renderer binding described above, including
+6. Implement the library-owned renderer binding described above, including
    server-rendered initial values, browser presentation, animation-frame
    updates, and LiveView patch preservation.
 7. Migrate the keyboard and cyclic demos to the new declarations and remove

@@ -105,6 +105,8 @@ function bindingRoot(elements) {
     insertAdjacentElement() {},
   }
   const handlers = new Map()
+  const originalWindow = globalThis.window
+  globalThis.window = {}
   let frameCallback
   let frameId = 0
   globalThis.requestAnimationFrame = callback => { frameCallback = callback; return ++frameId }
@@ -112,6 +114,8 @@ function bindingRoot(elements) {
   let now = 1000
   const clock = mock.method(performance, "now", () => now)
   const pushed = []
+  const publicUpdates = []
+  let publicInterface
   const hook = {
     el: root,
     handleEvent(name, callback) { handlers.set(name, callback); return name },
@@ -124,21 +128,49 @@ function bindingRoot(elements) {
   const lifecycle = createLushActionsHook({previewLinearAction() {}, resolveLinearActionPreview() {}})
   try {
     lifecycle.mounted.call(hook)
+    publicInterface = globalThis.window.LushView
+    const unsubscribe = publicInterface.events.on("actor:update", event => publicUpdates.push(event))
     handlers.get("lush:actor_snapshot")({
       actor: "pilot", sampled_at_ms: 1000, values: {x: 4}, change_rates: {x: 3},
-      uncontrolled_change_rates: {x: 3}, boundaries: {x: [0, 10]}, vectors: {},
-      reconciliation: "server_authoritative", controls: {}, control_inputs: {},
+      uncontrolled_change_rates: {x: 3}, change_rate_bases: {x: 3}, boundaries: {x: [0, 10]},
+      vectors: {movement: ["x"]}, reconciliation: "server_authoritative",
+      controls: {
+        arrows: {
+          type: "keyboard", enabled: true, resume_held_keys: true,
+          inputs: [{actor: "pilot", kind: "vector", name: "movement"}],
+        },
+      },
+      control_inputs: {},
     })
+    const publicActor = publicInterface.actors.get("pilot", {within: root})
+    assert.equal(publicActor.state.values.x, 4,
+      "the window API exposes the logical actor sample without DOM metadata")
+    assert.deepEqual(publicActor.config.boundaries, {x: [0, 10]})
+    assert.equal(publicActor.server.sample.sampled_at_ms, 1000)
+    assert.equal(publicUpdates.length, 1)
+    assert.equal(hook._lushActions.reportControlInput("pilot", "arrows", {
+      kind: "vector", name: "movement", fractions: {x: 1},
+    }), true)
+    const updatedActor = publicInterface.actors.get("pilot", {within: root})
+    assert.equal(updatedActor.state.changeRates.x, 6)
+    assert.equal(updatedActor.lastInput.control, "arrows")
+    assert.equal(publicUpdates.length, 2,
+      "local control changes also notify public interface subscribers")
+    unsubscribe()
     assert.equal(target.getAttribute("cx"), "4",
       "actor snapshots automatically render without an application callback")
     frameCallback(1500)
-    assert.equal(target.getAttribute("cx"), "5.5")
-    assert.equal(pushed.some(event => event.name === "lush:actor_sample"), false,
-      "automatic rendering does not report or mutate actor state")
+    assert.equal(target.getAttribute("cx"), "7")
+    assert.equal(pushed.some(event => event.name === "lush:actor_sample"), true,
+      "accepted local control input is still reported to the server")
   } finally {
     lifecycle.destroyed.call(hook)
     clock.mock.restore()
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
   }
+  assert.equal(publicInterface.actors.get("pilot", {within: root}), null,
+    "destroyed LiveView roots are removed from the public interface")
   assert.equal(frameCallback, null, "hook teardown cancels the library actor renderer")
 }
 
