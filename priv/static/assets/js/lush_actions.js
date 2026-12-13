@@ -287,7 +287,7 @@ export function createLushActionsHook({
       function reportActorSample(actor) {
         if (destroyed || typeof hook.pushEvent !== "function") return false
         const now = performance.now()
-        const state = actorAdapter.getState(actor, now)
+        const state = actorAdapter.reportSample?.(actor, now) || actorAdapter.getState(actor, now)
         if (!state) return false
         const previousReport = lastActorReports.get(actor)
         if (previousReport !== undefined && now - previousReport < actorReportIntervalMs) return false
@@ -318,6 +318,7 @@ export function createLushActionsHook({
         const now = performance.now()
         const result = actorAdapter.applyControlInput(actor, control, input, now)
         if (!result?.accepted) return false
+        const reportState = actorAdapter.reportSample?.(actor, now) || result.state
         if (publicWindow) {
           publishActorState(publicWindow, root, actor,
             nowMs => actorAdapter.getState(actor, nowMs), {
@@ -328,8 +329,8 @@ export function createLushActionsHook({
         const payload = {
           actor,
           sampled_at_ms: now,
-          values: result.state.values,
-          change_rates: result.state.changeRates,
+          values: reportState.values,
+          change_rates: reportState.changeRates,
           control,
           input,
         }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import {readFileSync} from "node:fs"
-import {advanceAttributes, createActorAdapter} from "../../priv/static/assets/js/lush_actor_runtime.js"
+import {advanceAttributes, createActorAdapter, createActorRuntime} from "../../priv/static/assets/js/lush_actor_runtime.js"
 
 const fixtures = JSON.parse(readFileSync(new URL("../fixtures/attribute_runtime_parity.json", import.meta.url)))
 
@@ -174,6 +174,132 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
     "same-course server telemetry does not publish a reconciliation update")
   assert.equal(adapter.getState("course-actor", 1_400).values.x, 40,
     "the locally presented course continues from its pre-sync elapsed time")
+}
+
+{
+  const runtime = createActorRuntime({
+    values: {x: 80},
+    changeRates: {x: 10},
+    boundaries: {x: [0, 200]},
+    vectors: {motion: ["x"]},
+    sampledAtMs: 1_200,
+  })
+  const snapped = runtime.receive({
+    sampled_at_ms: 1_000,
+    values: {x: 0},
+    change_rates: {x: 10},
+  }, {
+    clientNowMs: 1_200,
+    serverMinusClientMs: 0,
+    threshold: 1,
+  })
+  assert.equal(snapped.vectorActions.motion.action, "snap")
+  assert.equal(runtime.sample(1_200).values.x, 0,
+    "the rendered logical actor adopts the raw server position")
+
+  assert.equal(runtime.reportSample(1_250).values.x, 80.5,
+    "reports use the pre-snap trajectory during the server-sample-age recovery window")
+  runtime.setChangeRates({x: 20}, 1_300)
+  assert.equal(runtime.reportSample(1_350).values.x, 82,
+    "input rate changes advance the pre-snap reporting trajectory")
+  assert.equal(runtime.reportSample(1_399).values.x, 82.98,
+    "the recovery trajectory remains active up to its client-side deadline")
+  assert.equal(runtime.reportSample(1_400).values.x, 3,
+    "the report switches to the snapped logical actor when the recovery interval expires")
+}
+
+{
+  const runtime = createActorRuntime({
+    values: {x: 120},
+    changeRates: {x: 0},
+    boundaries: {x: [0, 200]},
+    vectors: {motion: ["x"]},
+    sampledAtMs: 1_200,
+  })
+  runtime.receive({sampled_at_ms: 1_000, values: {x: 0}, change_rates: {x: 0}}, {
+    clientNowMs: 1_200,
+    serverMinusClientMs: 0,
+    threshold: 1,
+  })
+
+  runtime.startCourse({
+    id: "reverse-to-target",
+    repeat: false,
+    steps: [{
+      actions: [{attribute: "x", factors: {target: 100, base_rate: 1}, options: {}}],
+      completion: "all",
+    }],
+  }, {nowMs: 1_200, startedAtMs: 1_200, baseRates: {x: 10}})
+
+  assert.equal(runtime.reportSample(1_300).values.x, 119,
+    "the recovery course resolves its first action from the pre-snap value")
+}
+
+{
+  const runtime = createActorRuntime({
+    values: {x: 80},
+    changeRates: {x: 10},
+    boundaries: {x: [0, 200]},
+    vectors: {motion: ["x"]},
+    sampledAtMs: 1_200,
+  })
+  const snapshot = {sampled_at_ms: 1_000, values: {x: 0}, change_rates: {x: 10}}
+  const options = {clientNowMs: 1_200, serverMinusClientMs: 0, threshold: 0}
+  runtime.receive(snapshot, options)
+  runtime.receive(snapshot, {...options, clientNowMs: 1_300})
+
+  assert.equal(runtime.reportSample(1_400).values.x, 1,
+    "a duplicate timestamp cannot restart or extend an active recovery window")
+}
+
+{
+  const runtime = createActorRuntime({
+    values: {x: 80},
+    changeRates: {x: 0},
+    boundaries: {x: [0, 200]},
+    vectors: {motion: ["x"]},
+    sampledAtMs: 1_200,
+  })
+  runtime.receive({sampled_at_ms: 1_000, values: {x: 0}, change_rates: {x: 0}}, {
+    clientNowMs: 1_200,
+    serverMinusClientMs: 0,
+    threshold: 1,
+  })
+  runtime.receive({sampled_at_ms: 1_300, values: {x: 0}, change_rates: {x: 100}}, {
+    clientNowMs: 1_300,
+    serverMinusClientMs: 0,
+    threshold: 1_000,
+    course: {
+      id: "server-course",
+      started_at: 1_000,
+      origin: {x: 0},
+      repeat: false,
+      steps: [{
+        actions: [{attribute: "x", factors: {add: 100, milliseconds: 1_000}, options: {}}],
+        completion: "all",
+      }],
+    },
+    baseRates: {x: 100},
+  })
+  assert.equal(runtime.reportSample(1_350).values.x, 85,
+    "a server course update changes the recovery trajectory without changing its deadline")
+}
+
+{
+  const runtime = createActorRuntime({
+    values: {x: 80},
+    changeRates: {x: 10},
+    boundaries: {x: [0, 200]},
+    vectors: {motion: ["x"]},
+    sampledAtMs: 200,
+  })
+  runtime.receive({sampled_at_ms: 1_000_000, values: {x: 0}, change_rates: {x: 10}}, {
+    clientNowMs: 200,
+    serverMinusClientMs: null,
+    threshold: 1,
+  })
+  assert.equal(runtime.reportSample(200).values.x, 0,
+    "an unsynchronized server timestamp cannot create a recovery interval across clock domains")
 }
 
 {

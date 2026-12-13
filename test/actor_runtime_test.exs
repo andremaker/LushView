@@ -539,6 +539,34 @@ defmodule LushView.ActorRuntimeTest do
     assert state.target_change_rates.x == 0
   end
 
+  test "client-responsive reconciliation projects a pre-snap report through transit delay" do
+    socket =
+      actor_socket(
+        %{x: %{value: 0, change_rate_base: 20, boundaries: {0, 100}}},
+        reconciliation: %{policy: :client_responsive}
+      )
+
+    # The browser generated this pre-snap trajectory sample inside its local
+    # recovery interval. It reaches the server 300 ms later, after that local
+    # interval has expired; transit must project the sample, not extend it.
+    assert {:ok, socket} =
+             ActorRuntime.reconcile(
+               socket,
+               :pilot,
+               %{
+                 sampled_at_ms: 1_300,
+                 position_server_timestamp_ms: 1_300,
+                 values: %{x: 81},
+                 change_rates: %{x: 10}
+               },
+               1_600
+             )
+
+    actor = socket.private.lush_view.actors.pilot
+    assert actor.targets.x == 84
+    assert actor.target_change_rates.x == 10
+  end
+
   test "server pursues stationary client targets from either side at base capacity" do
     socket = actor_socket(%{x: %{value: 50, change_rate_base: 20, boundaries: {0, 100}}})
 

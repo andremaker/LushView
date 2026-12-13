@@ -92,10 +92,16 @@ const elapsedServerSample = elapsedServerAdapter.receiveSnapshot({
   vectors: {position: ["x", "y"]},
   reconciliation: {policy: "client_responsive", snap_window_ms: 500},
 }, {clientNowMs: 1325, serverMinusClientMs: 20})
-assert.equal(elapsedServerSample.vectorActions.position.action, "preserve",
-  "reconciliation compares the current client value with the timestamp-projected server value")
-assert.ok(Math.abs(elapsedServerSample.vectorActions.position.divergence - 85.9) < 1e-9,
-  "the server sample advances 345 ms using its timestamp and estimated clock offset")
+assert.equal(elapsedServerSample.vectorActions.position.action, "snap",
+  "threshold comparison uses the raw server sample even when its projection is closer")
+assert.equal(elapsedServerSample.vectorActions.position.divergence, 148,
+  "divergence is measured from the current client value to the raw server value")
+assert.deepEqual(elapsedServerSample.state.values, {x: 0, y: 0},
+  "an over-threshold sample snaps to its raw reported values")
+assert.deepEqual(elapsedServerSample.state.changeRates, {x: 0, y: 0},
+  "the snap preserves the client's logical rates")
+assert.ok(Math.abs(elapsedServerSample.projectedServerValues.x - 62.1) < 1e-9,
+  "the time-projected server values remain available independently of reconciliation")
 
 const explicitAdapter = createActorAdapter()
 explicitAdapter.attachActor("ship", {
@@ -180,3 +186,5 @@ const clientAuthorityOutsideThreshold = clientAuthorityAdapter.receiveSnapshot({
 assert.equal(clientAuthorityOutsideThreshold.vectorActions.position.action, "snap",
   "client-authoritative policy still snaps when divergence exceeds the configured threshold")
 assert.equal(clientAuthorityAdapter.getState("client", 1_100).values.x, 200)
+assert.equal(clientAuthorityAdapter.reportSample("client", 1_100).values.x, 200,
+  "client-authoritative policy does not send a client-responsive snap recovery target")

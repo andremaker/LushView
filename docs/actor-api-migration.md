@@ -183,12 +183,25 @@ replacement are separate operations.
 ## Reconciliation and rendering
 
 The configured reconciliation policy governs synchronization. In the
-client-responsive policy, the client predicts immediately, compares its logical
-state with the server state projected using the server's sample timestamp, and
-snaps only when divergence exceeds the configured threshold. Within tolerance,
-the server pursues the client target at the applicable base rate. Pursuit
-applies regardless of whether either side is currently moving, and proceeds
-toward the target even when the server is ahead.
+client-responsive policy, the client predicts immediately and compares its
+current logical state with the raw values in the latest server sample. The
+sample timestamp does not project the server position for this threshold
+comparison. When divergence exceeds the configured threshold, the client snaps
+to the raw reported position and keeps its current logical rates. A snap does
+not itself alter the active course; any course update follows the separate
+course identity rules. The runtime may still expose the elapsed server
+projection for telemetry, but it does not use that projection to decide
+whether to snap. Within tolerance, the server pursues the client target at the
+applicable base rate. Pursuit applies regardless of whether either side is
+currently moving, and proceeds toward the target even when the server is ahead.
+
+After a client-responsive snap, browser reports use a separate pre-snap logical
+trajectory for the duration equal to the server sample's age at the instant of
+the snap. That trajectory keeps advancing with later input and course changes;
+the visible actor remains at the snapped position and follows its current
+course. Reports are timestamped when generated, so normal transit projection is
+applied once by the server. Transit does not extend the client-side recovery
+window. Without an aligned server clock, the recovery window is zero.
 
 Under `:client_authoritative`, validated client samples are projected to server
 time, constrained by boundaries, and adopted directly. This policy does not

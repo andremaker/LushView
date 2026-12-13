@@ -81,6 +81,8 @@ export function createActorRuntime({
   let actionCourseStartedAtIsServerTime = true
   let actionCourseElapsedMs = 0
   let actionCourseActive = false
+  let snapRecovery = null
+  let lastRecoverySnapSampleAtMs = null
 
   function snapshot() {
     const sampled = {
@@ -92,6 +94,37 @@ export function createActorRuntime({
     }
 
     return sampled
+  }
+
+  function advanceSnapRecovery(nowMs) {
+    if (!snapRecovery) return null
+    if (nowMs >= snapRecovery.expiresAtMs) {
+      snapRecovery = null
+      return null
+    }
+
+    const elapsedMs = Math.max(0, nowMs - snapRecovery.sampledAtMs)
+    if (elapsedMs > 0) {
+      if (snapRecovery.courseCursor && snapRecovery.courseActive) {
+        const advanced = advanceActionCourse(snapRecovery.courseCursor, snapRecovery.values, elapsedMs)
+        snapRecovery.courseCursor = advanced.cursor
+        snapRecovery.values = advanced.values
+        snapRecovery.changeRates = advanced.changeRates
+        snapRecovery.courseActive = !advanced.completed
+      } else {
+        const advanced = advanceAttributes({
+          values: snapRecovery.values,
+          changeRates: snapRecovery.changeRates,
+          boundaries: attributeBounds,
+          elapsedMs,
+        })
+        snapRecovery.values = advanced.values
+        snapRecovery.changeRates = advanced.changeRates
+      }
+      snapRecovery.sampledAtMs = nowMs
+    }
+
+    return snapRecovery
   }
 
   function advanceCourseBy(elapsedMs) {
@@ -123,7 +156,27 @@ export function createActorRuntime({
       currentRates = advanced.changeRates
     }
     localSampledAtMs = nowMs
+    advanceSnapRecovery(nowMs)
     return snapshot()
+  }
+
+  function reportSample(nowMs) {
+    const state = sample(nowMs)
+    const recovery = advanceSnapRecovery(nowMs)
+    if (!recovery) return state
+
+    return {
+      ...state,
+      values: Object.fromEntries(Object.entries(state.values).map(([attribute, value]) => [
+        attribute,
+        recovery.attributes.has(attribute) ? recovery.values[attribute] : value,
+      ])),
+      changeRates: Object.fromEntries(Object.entries(state.changeRates).map(([attribute, rate]) => [
+        attribute,
+        recovery.attributes.has(attribute) ? recovery.changeRates[attribute] : rate,
+      ])),
+      recoveringFromSnap: true,
+    }
   }
 
   function courseIdentity(course) {
@@ -205,6 +258,15 @@ export function createActorRuntime({
       elapsedMs: 0,
     })
     currentRates = bounded.changeRates
+    if (snapRecovery) {
+      const recovery = advanceAttributes({
+        values: snapRecovery.values,
+        changeRates: completeRates(snapRecovery.values, changeRates),
+        boundaries: attributeBounds,
+        elapsedMs: 0,
+      })
+      snapRecovery.changeRates = recovery.changeRates
+    }
     return snapshot()
   }
 
@@ -234,6 +296,22 @@ export function createActorRuntime({
       0,
       serverMinusClientMs !== null,
     )
+    if (snapRecovery) {
+      const recoveryCourse = {
+        ...definition,
+        origin: Object.fromEntries(Object.entries(snapRecovery.values)),
+        started_at: startedAtMs,
+      }
+      const recoveryCursor = startActionCourse(recoveryCourse, {
+        baseRates: finiteRecord(baseRates, "baseRates"),
+        boundaries: boundaryRecord(boundaries),
+      })
+      const recoveryInitial = advanceActionCourse(recoveryCursor, recoveryCourse.origin, 0)
+      snapRecovery.courseCursor = recoveryInitial.cursor
+      snapRecovery.values = recoveryInitial.values
+      snapRecovery.changeRates = recoveryInitial.changeRates
+      snapRecovery.courseActive = !recoveryInitial.completed
+    }
     localSampledAtMs = nowMs
     return snapshot()
   }
@@ -254,6 +332,18 @@ export function createActorRuntime({
     })
     currentValues = constrained.values
     currentRates = constrained.changeRates
+    if (snapRecovery) {
+      snapRecovery.values = Object.fromEntries(Object.entries(snapRecovery.values).map(([name, value]) => [
+        name,
+        snapRecovery.attributes.has(name)
+          ? Math.max(attributeBounds[name]?.[0] ?? -Infinity,
+              Math.min(attributeBounds[name]?.[1] ?? Infinity, value + displacement[name]))
+          : value,
+      ]))
+      snapRecovery.changeRates = zeroRates(snapRecovery.values)
+      snapRecovery.courseCursor = null
+      snapRecovery.courseActive = false
+    }
     actionCourseCursor = null
     actionCourseId = null
     actionCourseStartedAt = null
@@ -269,6 +359,7 @@ export function createActorRuntime({
     serverMinusClientMs = null,
     threshold,
     reconcile = true,
+    recoverFromSnap = true,
     course,
     baseRates = {},
     boundaries = attributeBounds,
@@ -316,6 +407,9 @@ export function createActorRuntime({
         ? 0
         : Math.max(0, clientNowMs + serverMinusClientMs - serverSample.sampled_at_ms),
     })
+    const serverSampleAgeMs = serverMinusClientMs === null
+      ? 0
+      : Math.max(0, clientNowMs + serverMinusClientMs - serverSample.sampled_at_ms)
 
     // Reconcile the position that was already being presented before installing
     // a replacement course. Its server origin can be older than the client's
@@ -323,22 +417,30 @@ export function createActorRuntime({
     const reconciliationState = courseChanged ? previouslySampled : snapshot()
     const vectorActionEntries = []
     const snappedAttributes = new Set()
+    const thresholdSnappedAttributes = new Set()
     if (reconcile) {
       for (const [vector, members] of Object.entries(reconciledVectors)) {
         const divergence = Math.hypot(...members.map(attribute =>
-          reconciliationState.values[attribute] - projectedServer.values[attribute]))
+          reconciliationState.values[attribute] - incomingValues[attribute]))
         const vectorThreshold = typeof threshold === "number" ? threshold : threshold[vector]
         const action = divergence > vectorThreshold ? "snap" : "preserve"
         vectorActionEntries.push([vector, {divergence, action}])
-        if (action === "snap") members.forEach(attribute => snappedAttributes.add(attribute))
+        if (action === "snap") {
+          members.forEach(attribute => {
+            snappedAttributes.add(attribute)
+            thresholdSnappedAttributes.add(attribute)
+          })
+        }
       }
     } else {
       Object.keys(currentValues).forEach(attribute => snappedAttributes.add(attribute))
     }
     const vectorActions = Object.fromEntries(vectorActionEntries)
 
-    const reconciledValues = Object.fromEntries(Object.entries(reconciliationState.values).map(([attribute, value]) =>
-      [attribute, snappedAttributes.has(attribute) ? projectedServer.values[attribute] : value]))
+    const reconciledValues = Object.fromEntries(Object.entries(reconciliationState.values).map(([attribute, value]) => {
+      if (thresholdSnappedAttributes.has(attribute)) return [attribute, incomingValues[attribute]]
+      return [attribute, snappedAttributes.has(attribute) ? projectedServer.values[attribute] : value]
+    }))
 
     let clientState
     if (courseChanged) {
@@ -347,6 +449,10 @@ export function createActorRuntime({
         : courseElapsedAt(course, clientNowMs, serverMinusClientMs, serverSample.sampled_at_ms)
       installCourse(course, baseRates, boundaries, elapsedMs, true)
       currentValues = reconciledValues
+      if (snapRecovery) {
+        snapRecovery.courseCursor = actionCourseCursor
+        snapRecovery.courseActive = actionCourseActive
+      }
     } else {
       currentValues = reconciledValues
       if (!actionCourseCursor) {
@@ -363,6 +469,34 @@ export function createActorRuntime({
       })
       currentValues = bounded.values
       currentRates = bounded.changeRates
+    }
+
+    if (recoverFromSnap && thresholdSnappedAttributes.size > 0 && serverSampleAgeMs > 0) {
+      if (snapRecovery) {
+        for (const attribute of thresholdSnappedAttributes) {
+          if (snapRecovery.attributes.has(attribute)) continue
+          snapRecovery.attributes.add(attribute)
+          snapRecovery.values[attribute] = reconciliationState.values[attribute]
+          snapRecovery.changeRates[attribute] = reconciliationState.changeRates[attribute]
+        }
+        snapRecovery.courseCursor = actionCourseCursor
+        snapRecovery.courseActive = actionCourseActive
+        lastRecoverySnapSampleAtMs = Math.max(lastRecoverySnapSampleAtMs ?? -Infinity, serverSample.sampled_at_ms)
+      } else if (lastRecoverySnapSampleAtMs === null ||
+          serverSample.sampled_at_ms > lastRecoverySnapSampleAtMs) {
+        snapRecovery = {
+          attributes: new Set(thresholdSnappedAttributes),
+          values: Object.fromEntries(Object.entries(reconciliationState.values)),
+          changeRates: Object.fromEntries(Object.entries(reconciliationState.changeRates)),
+          sampledAtMs: clientNowMs,
+          expiresAtMs: clientNowMs + serverSampleAgeMs,
+          courseCursor: actionCourseCursor,
+          courseActive: actionCourseActive,
+        }
+        lastRecoverySnapSampleAtMs = serverSample.sampled_at_ms
+      }
+    } else if (recoverFromSnap && thresholdSnappedAttributes.size > 0) {
+      lastRecoverySnapSampleAtMs = Math.max(lastRecoverySnapSampleAtMs ?? -Infinity, serverSample.sampled_at_ms)
     }
     clientState = snapshot()
 
@@ -414,6 +548,7 @@ export function createActorRuntime({
 
   return {
     sample,
+    reportSample,
     setChangeRates,
     startCourse,
     applyDisplacement,
@@ -501,6 +636,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     const thresholdValue = threshold ?? thresholdForActor?.(actor, snapshot) ??
       reconciliationThresholds(snapshot, reconciliation, entry?.changeRateBases)
     const usesClientReconciliation = clientReconciliationPolicy(reconciliation)
+    const usesClientResponsivePolicy = clientResponsivePolicy(reconciliation)
 
     let activeEntry = entry
     let initial = false
@@ -538,6 +674,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       serverMinusClientMs,
       threshold: thresholdValue,
       reconcile: usesClientReconciliation,
+      recoverFromSnap: usesClientResponsivePolicy,
       course: snapshot.course ?? null,
       baseRates: optionalFiniteRecord(snapshot.change_rate_bases ?? activeEntry.changeRateBases, "change_rate_bases"),
       boundaries: snapshot.boundaries ?? {},
@@ -580,6 +717,10 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
 
   function getState(actor, nowMs = performance.now()) {
     return actors.get(actor)?.runtime.sample(nowMs) ?? null
+  }
+
+  function reportSample(actor, nowMs = performance.now()) {
+    return actors.get(actor)?.runtime.reportSample(nowMs) ?? null
   }
 
   function getControls(actor) {
@@ -688,6 +829,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     attachActor,
     receiveSnapshot,
     getState,
+    reportSample,
     getControls,
     getVectors,
     getBoundaries,
@@ -953,6 +1095,13 @@ function clientReconciliationPolicy(reconciliation) {
     ? reconciliation.policy
     : reconciliation
   return policy === "client_responsive" || policy === "client_authoritative"
+}
+
+function clientResponsivePolicy(reconciliation) {
+  const policy = reconciliation && typeof reconciliation === "object"
+    ? reconciliation.policy
+    : reconciliation
+  return policy === "client_responsive"
 }
 
 function validateThresholds(threshold, vectors) {

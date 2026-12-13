@@ -257,8 +257,14 @@ assert.equal(root.listeners.size, 0)
   const eventHandlers = new Map()
   const pushed = []
   const actorStates = []
+  const clockCallbacks = []
   let now = 1000
   const clock = mock.method(performance, "now", () => now)
+  const timers = mock.method(globalThis, "setTimeout", callback => {
+    clockCallbacks.push(callback)
+    return callback
+  })
+  const clearTimers = mock.method(globalThis, "clearTimeout", () => {})
   const hook = {
     el: root,
     handleEvent(name, callback) {
@@ -292,6 +298,14 @@ assert.equal(root.listeners.size, 0)
       change_rate_bases: {x: 100, y: 100},
       boundaries: {x: [0, 100], y: [0, 100]},
       vectors: {position: ["x", "y"]},
+      controls: {
+        move: {
+          type: "keyboard",
+          enabled: true,
+          resume_held_keys: true,
+          inputs: [{actor: "pilot", kind: "attribute", name: "x"}],
+        },
+      },
       reconciliation: "client_responsive",
     })
 
@@ -309,26 +323,59 @@ assert.equal(root.listeners.size, 0)
     assert.equal(hook._lushActions.reportActorSample("pilot"), false,
       "reports are throttled by the configured minimum interval")
 
-    now = 1200
+    now = 1500
+    clockCallbacks.shift()()
+
+    now = 1700
     receiveSnapshot({
       actor: "pilot",
-      sampled_at_ms: 1200,
+      sampled_at_ms: 1500,
       values: {x: 12, y: 20},
       change_rates: {x: 0, y: 0},
       change_rate_bases: {x: 100, y: 100},
       boundaries: {x: [0, 100], y: [0, 100]},
       vectors: {position: ["x", "y"]},
+      controls: {
+        move: {
+          type: "keyboard",
+          enabled: true,
+          resume_held_keys: true,
+          inputs: [{actor: "pilot", kind: "attribute", name: "x"}],
+        },
+      },
       reconciliation: "client_responsive",
     })
-    assert.equal(actorStates.length, 2)
-    assert.deepEqual(actorStates[1].state.values, {x: 12, y: 20},
+    assert.equal(actorStates.length, 3)
+    assert.deepEqual(actorStates[2].state.values, {x: 12, y: 20},
       "the next server sample snaps only after exceeding the vector threshold")
     assert.equal(pushed.filter(event => event.name === "lush:actor_sample").length, 1,
       "a later server snapshot still does not report automatically")
 
+    now = 1800
+    assert.equal(hook._lushActions.reportActorSample("pilot"), true)
+    assert.deepEqual(pushed.at(-1).payload.values, {x: 10, y: 20},
+      "periodic reports carry the pre-snap logical target during recovery")
+
+    now = 1850
+    assert.equal(hook._lushActions.reportControlInput("pilot", "move", {
+      kind: "attribute", name: "x", change_rate: 20,
+    }), true)
+    assert.deepEqual(pushed.at(-1).payload.values, {x: 10, y: 20},
+      "control reports also carry the pre-snap target")
+    assert.equal(pushed.at(-1).payload.change_rates.x, 20,
+      "control reports reflect the latest input rate")
+    assert.equal(hook._lushActions.actorAdapter.reportSample("pilot", 1890).values.x, 10.8,
+      "the pre-snap target advances with the changed input until expiry")
+
+    now = 1950
+    assert.equal(hook._lushActions.reportActorSample("pilot"), true)
+    assert.deepEqual(pushed.at(-1).payload.values, {x: 14, y: 20},
+      "periodic reports return to the snapped logical state after recovery expires")
+
+    const statesBeforeStaleSnapshot = actorStates.length
     receiveSnapshot({
       actor: "pilot",
-      sampled_at_ms: 1100,
+      sampled_at_ms: 1400,
       values: {x: 99, y: 99},
       change_rates: {x: 0, y: 0},
       change_rate_bases: {x: 100, y: 100},
@@ -336,12 +383,15 @@ assert.equal(root.listeners.size, 0)
       vectors: {position: ["x", "y"]},
       reconciliation: "client_responsive",
     })
-    assert.equal(actorStates.length, 2, "stale actor snapshots are ignored")
+    assert.equal(actorStates.length, statesBeforeStaleSnapshot, "stale actor snapshots are ignored")
+    now = 2050
     assert.equal(hook._lushActions.reportActorSample("pilot"), true)
-    assert.equal(pushed.filter(event => event.name === "lush:actor_sample").length, 2)
+    assert.equal(pushed.filter(event => event.name === "lush:actor_sample").length, 5)
   } finally {
     lifecycle.destroyed.call(hook)
     clock.mock.restore()
+    timers.mock.restore()
+    clearTimers.mock.restore()
   }
 
   assert.equal(eventHandlers.has("lush:actor_snapshot"), false,

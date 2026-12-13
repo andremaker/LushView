@@ -4,6 +4,64 @@ import {createActorRuntime} from "../../priv/static/assets/js/lush_actor_runtime
 
 const fixtures = JSON.parse(readFileSync(new URL("../fixtures/vector_reconciliation_parity.json", import.meta.url)))
 
+// The elapsed projection remains observable, but threshold comparison uses
+// the raw values from the latest server sample.
+{
+  const runtime = createActorRuntime({
+    values: {x: 110},
+    changeRates: {x: 0},
+    boundaries: {x: [0, 200]},
+    vectors: {position: ["x"]},
+    sampledAtMs: 2_000,
+  })
+  const result = runtime.receive({
+    sampled_at_ms: 1_000,
+    values: {x: 90},
+    change_rates: {x: 50},
+  }, {
+    clientNowMs: 2_000,
+    serverMinusClientMs: 0,
+    threshold: 25,
+  })
+
+  assert.deepEqual(result.projectedServerValues, {x: 140},
+    "the runtime can still expose the elapsed server projection")
+  assert.equal(result.vectorActions.position.divergence, 20,
+    "threshold divergence compares the current client position to raw server values")
+  assert.equal(result.vectorActions.position.action, "preserve",
+    "an elapsed projection beyond the threshold does not cause a snap")
+  assert.deepEqual(result.state.values, {x: 110})
+}
+
+// If raw divergence exceeds the threshold, the snap adopts the raw server
+// position, while leaving the client's logical rate unchanged.
+{
+  const runtime = createActorRuntime({
+    values: {x: 0},
+    changeRates: {x: 7},
+    boundaries: {x: [0, 200]},
+    vectors: {position: ["x"]},
+    sampledAtMs: 2_000,
+  })
+  const result = runtime.receive({
+    sampled_at_ms: 1_000,
+    values: {x: 90},
+    change_rates: {x: 50},
+  }, {
+    clientNowMs: 2_000,
+    serverMinusClientMs: 0,
+    threshold: 1,
+  })
+
+  assert.deepEqual(result.projectedServerValues, {x: 140},
+    "the elapsed server projection remains available for threshold comparison")
+  assert.equal(result.vectorActions.position.action, "snap")
+  assert.deepEqual(result.state.values, {x: 90},
+    "a snap adopts the raw reported server position")
+  assert.deepEqual(result.state.changeRates, {x: 7},
+    "a snap preserves the client's current logical rate")
+}
+
 for (const fixture of fixtures.cases) {
   const runtime = createActorRuntime({
     values: fixture.client_values,
