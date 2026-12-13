@@ -36,11 +36,11 @@ lush(socket,
 The default assign is `:lush`, with a configurable name. Current values are
 available as `@lush.character.x`, `@lush.character.y`, and
 `@lush.character.opacity`. The whole actor can be passed to a function
-component as `<.character {@lush.character} />`. Library metadata lives
-under the reserved actor key `:__lush__`; document the fields consumers may
-rely on and make component integration automatic. Components should not need
-to declare library metadata solely to receive an actor. Verify how HEEx
-spreading and component validation behave before finalizing that integration.
+component as `<.character {@lush.character} />`. The component receives the
+named values and the library metadata under the reserved actor key
+`:__lush__`. Spreading those props does not bind values to a DOM element or
+make the browser update that element automatically. Renderer binding is a
+separate component contract described below.
 
 ## Attributes and vectors
 
@@ -98,6 +98,16 @@ from different vectors that overlap an attribute do not yet have a composition
 rule; the runtime reports an error for those combinations without rejecting
 the declaration globally.
 
+### Keyboard binding migration gap
+
+The current named-actor keyboard control handles both arrow keys and WASD
+directly. Its declaration has no configurable key-to-input binding or key
+scheme, so the legacy demo's Arrow/WASD selector is retained as UI but does not
+change which keys the named control accepts. Add declarative keyboard bindings
+or schemes to the library control API, and migrate the selector to that API
+before treating it as functional. Cover custom bindings, scheme changes while
+keys are held, and key release behavior in browser tests.
+
 An actor may declare an `:initial_course`. The current action course can be
 changed later by a server event or input behavior. Courses address named
 attributes and obey their boundaries. Course identity identifies the active
@@ -125,27 +135,55 @@ reconciled vector: their combined magnitude has no consistent meaning. A more
 general comparison policy can be designed later.
 
 Logical values, rates, courses, and reconciliation are independent of the DOM.
-An adapter maps named values to HTML, SVG, or another renderer. A component
-decides what the values mean visually. Server state and timestamps must be
-available through LiveView change tracking without exposing unnamespaced
-library-owned assigns.
+Actor values and metadata are available through LiveView change tracking under
+the configurable assign; library runtime state remains namespaced in socket
+private state. Component props alone do not provide a renderer binding. The
+library still needs a binding component/adapter contract that connects a named
+actor attribute to an HTML, SVG, or other renderer target and applies browser
+samples automatically.
+
+### Renderer binding contract to implement
+
+Keep actor declarations renderer-independent. Put renderer mappings on the
+rendered component instance, where the element type and visual meaning are
+known. The library binding must identify the actor and map each named actor
+attribute to an element attribute or property. It must support server rendered
+initial values and route the browser actor adapter's projected values to the
+same bindings without application supplied `onActorState` DOM callbacks.
+
+The library renderer must present local updates through `requestAnimationFrame`
+while preserving LiveView's authoritative attribute cache during server
+patches. Each binding must keep its own presentation state while sharing the
+actor's logical runtime, so multiple bound elements do not create duplicate
+actor state. The final component syntax and mapping serialization are not fixed
+by this spec; settle and test them before documenting a public syntax.
 
 ## Migration and verification
 
 1. Add configuration parsing and validation for actors, attributes, vectors,
    controls, and explicit binding types.
-2. Publish actor values and reserved metadata in the configurable assign, with
-   component spreading support.
+2. Publish actor values and reserved metadata in the configurable assign.
+   Component prop spreading is supported, but it does not bind DOM updates.
 3. Generalize the shared server and browser runtimes from two-coordinate
    movement to named numeric attributes and vector bindings.
 4. Add control bindings and availability, preserving partial vector input and
    enforcing matching normalization on both sides.
 5. Connect initial and replacement courses to named attributes and boundaries.
-6. Migrate the keyboard and cyclic demos to the new declarations and remove
+6. Add the library-owned renderer binding described above, including
+   server-rendered initial values, browser presentation, animation-frame
+   updates, and LiveView patch preservation.
+7. Migrate the keyboard and cyclic demos to the new declarations and remove
    their obsolete target-specific configuration.
-7. Test configuration failures, server/browser calculation parity, boundaries,
-   reconciliation, course replacement, control availability, and component
-   rendering. Exercise the demos with latency and jitter.
+8. Test configuration failures, server/browser calculation parity, boundaries,
+   reconciliation, course replacement, control availability, component prop
+   spreading, renderer bindings, and patch preservation. Exercise the demos
+   with latency and jitter.
+9. Compare the previous implementation and demos with the migrated behavior to
+   identify anything not carried over. Report each gap with its previous
+   behavior, current behavior, and supporting evidence for the user to review.
+   Do not implement or restore the identified behavior without the user's
+   permission.
+10. Remove all the old API
 
 Define compatibility and removal of the current target API as part of the
 migration. Any temporary compatibility layer should have an explicit removal

@@ -1,4 +1,5 @@
 import {createMovement} from "./lush_movement.js"
+import {parseBindings} from "./lush_actor_renderer.js"
 export {estimateServerClockOffset, extrapolateVectorPx} from "./lush_movement.js"
 
 const activeElements = new Map()
@@ -194,6 +195,8 @@ export function preserveAnimationAttributes(from, to, now = performance.now()) {
   if (!from?.isConnected || !to?.getAttribute || from.tagName !== to.tagName ||
       (from.id && to.id && from.id !== to.id)) return
 
+  preserveActorBindingAttributes(from, to)
+
   const attributes = declarations(to)
   if (attributes.size === 0) {
     activeElements.delete(from)
@@ -268,6 +271,20 @@ export function preserveAnimationAttributes(from, to, now = performance.now()) {
   }
 
   if (!state.tracks.size && !state.actionCourse && !state.linearPreview) activeElements.delete(from)
+}
+
+function preserveActorBindingAttributes(from, to) {
+  const actor = from.getAttribute("data-lush-actor")
+  if (!actor || to.getAttribute("data-lush-actor") !== actor) return
+  const oldBindings = parseBindings(from)
+  const newBindings = parseBindings(to)
+  for (const [actorAttribute, domAttribute] of Object.entries(newBindings)) {
+    if (oldBindings[actorAttribute] !== domAttribute) continue
+    const current = from.getAttribute(domAttribute)
+    if (current !== null && to.getAttribute(domAttribute) !== null) {
+      to.setAttribute(domAttribute, current)
+    }
+  }
 }
 
 export function logicalPosition(element, now = performance.now()) {

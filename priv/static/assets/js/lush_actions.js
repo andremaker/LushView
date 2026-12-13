@@ -7,6 +7,7 @@ import {
   setServerClockOffset,
 } from "./lush_renderer.js"
 import {createActorAdapter} from "./lush_actor_runtime.js"
+import {createActorRenderer} from "./lush_actor_renderer.js"
 
 const ACTION_EVENT = "lush:action"
 const PREVIEW_TIMEOUT_MS = 10_000
@@ -92,6 +93,10 @@ export function createLushActionsHook({
       }
       const actorAdapter = providedActorAdapter || createActorAdapter({
         onState: onActorState,
+      })
+      const actorRenderer = createActorRenderer({
+        root,
+        getActorState: (actor, nowMs) => actorAdapter.getState(actor, nowMs),
       })
       const controller = globalThis.document?.createElement?.("span") || null
       if (controller) {
@@ -199,6 +204,7 @@ export function createLushActionsHook({
         if (result.accepted && providedActorAdapter && typeof onActorState === "function") {
           onActorState(snapshot.actor, result.state, result)
         }
+        if (result.accepted) actorRenderer.render(snapshot.actor, performance.now())
         updateKeyboardAvailability()
       }
 
@@ -236,6 +242,7 @@ export function createLushActionsHook({
         const now = performance.now()
         const result = actorAdapter.applyControlInput(actor, control, input, now)
         if (!result?.accepted) return false
+        actorRenderer.render(actor, now)
         const payload = {
           actor,
           sampled_at_ms: now,
@@ -403,6 +410,7 @@ export function createLushActionsHook({
         clearTimeout(clockSyncTimer)
         if (actorSnapshotRef) hook.removeHandleEvent?.(actorSnapshotRef)
         actorSnapshotRef = null
+        actorRenderer.destroy()
         for (const element of courses.keys()) registerActionCourse(element, null)
         courses.clear()
         setServerClockOffset(null, clockScope)
@@ -490,6 +498,7 @@ export function createLushActionsHook({
         discoverActionCourses,
         needsClockSync: () => !clockSyncStarted,
         actorAdapter,
+        actorRenderer,
         reportActorSample,
         reportControlInput,
       }
@@ -510,6 +519,7 @@ export function createLushActionsHook({
 
     updated() {
       this._lushActions?.discoverActionCourses()
+      this._lushActions?.actorRenderer.refresh()
       if (this._lushActions?.needsClockSync()) this._lushActions.syncClock()
     },
 

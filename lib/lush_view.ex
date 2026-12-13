@@ -59,6 +59,7 @@ defmodule LushView do
         end
 
         metadata = %{
+          name: actor_name,
           config: actor_config,
           controls: controls_for_actor(config.controls, actor_name)
         }
@@ -76,6 +77,78 @@ defmodule LushView do
 
   def lush(_socket, _options, _opts),
     do: raise(ArgumentError, "lush expects a LiveView socket and keyword configuration")
+
+  @doc "Returns global DOM attributes that bind component attributes to a named actor."
+  def actor_bindings(assigns, mapping \\ nil)
+
+  def actor_bindings(assigns, mapping) when is_map(assigns) do
+    metadata = Map.get(assigns, :__lush__)
+
+    unless is_map(metadata) and is_atom(Map.get(metadata, :name)) and not is_nil(Map.get(metadata, :name)) and
+             is_map(Map.get(metadata, :config)) do
+      raise ArgumentError, "actor_bindings expects component assigns spread from LushView.lush/2"
+    end
+
+    actor_attributes = Map.get(metadata.config, :attributes, %{})
+
+    mapping =
+      case mapping do
+        nil -> Map.new(Map.keys(actor_attributes), &{&1, Atom.to_string(&1)})
+        map when is_map(map) -> map
+        _ -> raise ArgumentError, "actor binding mapping must be a map from actor attributes to DOM attributes"
+      end
+
+    bindings =
+      Map.new(mapping, fn {actor_attribute, dom_attribute} ->
+        actor_attribute = normalize_actor_attribute!(actor_attribute, actor_attributes)
+        dom_attribute = normalize_dom_attribute!(dom_attribute)
+        {Atom.to_string(actor_attribute), dom_attribute}
+      end)
+
+    if map_size(bindings) == 0 do
+      raise ArgumentError, "actor binding mapping must include at least one attribute"
+    end
+
+    if length(Map.values(bindings)) != MapSet.size(MapSet.new(Map.values(bindings))) do
+      raise ArgumentError, "actor binding DOM attributes must be unique"
+    end
+
+    %{
+      "data-lush-actor" => Atom.to_string(metadata.name),
+      "data-lush-bindings" => JSON.encode!(bindings)
+    }
+  end
+
+  def actor_bindings(_assigns, _mapping),
+    do: raise(ArgumentError, "actor_bindings expects component assigns as a map")
+
+  defp normalize_actor_attribute!(attribute, attributes) when is_atom(attribute) do
+    if Map.has_key?(attributes, attribute), do: attribute, else: raise(ArgumentError, "unknown actor binding attribute #{inspect(attribute)}")
+  end
+
+  defp normalize_actor_attribute!(attribute, attributes) when is_binary(attribute) do
+    case Enum.find(Map.keys(attributes), &(Atom.to_string(&1) == attribute)) do
+      nil -> raise ArgumentError, "unknown actor binding attribute #{inspect(attribute)}"
+      atom -> atom
+    end
+  end
+
+  defp normalize_actor_attribute!(attribute, _attributes),
+    do: raise(ArgumentError, "actor binding attribute must be an atom or string, got #{inspect(attribute)}")
+
+  defp normalize_dom_attribute!(attribute) when is_atom(attribute),
+    do: Atom.to_string(attribute)
+
+  defp normalize_dom_attribute!(attribute) when is_binary(attribute) and byte_size(attribute) > 0 do
+    if Regex.match?(~r/[\s"'<>]/, attribute) do
+      raise ArgumentError, "invalid DOM attribute name #{inspect(attribute)}"
+    end
+
+    attribute
+  end
+
+  defp normalize_dom_attribute!(attribute),
+    do: raise(ArgumentError, "DOM attribute name must be a nonempty atom or string, got #{inspect(attribute)}")
 
   defp controls_for_actor(controls, actor_name) do
     Enum.filter(controls, fn {_name, control} ->
