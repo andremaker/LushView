@@ -2,7 +2,7 @@
 
 LushView brings smooth browser-driven animation to Phoenix LiveView.
 Describe how values should animate, and LushView handles synchronization
-with the backend according to the reconciliation mode you choose. Animations
+with the backend according to the reconciliation policy you choose. Animations
 can respond immediately to an action while LiveView continues to update the
 underlying state.
 
@@ -105,7 +105,7 @@ The JavaScript runtime in `priv/static/assets/js/lush_movement.js` can be
 used without a DOM or animation renderer. `createMovement(options)` creates an
 independent two-axis movement timeline. Give it an initial `position`, optional
 `velocity` (pixels per second), and optional per-axis `bounds` as
-`[[minX, maxX], [minY, maxY]]`. `mode: "client-responsive"` enables immediate
+`[[minX, maxX], [minY, maxY]]`. `policy: "client-responsive"` enables immediate
 local previews and responsive reconciliation. Options such as `baseSpeed`,
 `bufferMs`, `maxExtrapolationMs`, `correctionDurationMs`, `previewLimitMs`,
 `snapWindowMs`, and `snapThreshold` tune its behavior.
@@ -128,7 +128,7 @@ import {
 const movement = createMovement({
   position: [80, 40],
   bounds: [[0, 240], [0, 120]],
-  mode: "client-responsive",
+  policy: "client-responsive",
   baseSpeed: 120,
 })
 
@@ -183,7 +183,7 @@ action_targets = %{
     speed_px_per_second: 180,
     base_speed: 180,
     bounds: [[40, 360], [40, 260]],
-    reconciliation: %{mode: :client_responsive}
+    reconciliation: %{policy: :client_responsive}
   },
   "patrol-circle" => %{
     position: [150, 150],

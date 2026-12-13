@@ -430,8 +430,14 @@ assert.equal(root.listeners.size, 0)
   const root = rootWith(trigger, element("target"))
   const eventHandlers = new Map()
   const pushed = []
+  const clockCallbacks = []
   let now = 1_000
   const clock = mock.method(performance, "now", () => now)
+  const timers = mock.method(globalThis, "setTimeout", callback => {
+    clockCallbacks.push(callback)
+    return callback
+  })
+  const clearTimers = mock.method(globalThis, "clearTimeout", () => {})
   const hook = {
     el: root,
     handleEvent(name, callback) { eventHandlers.set(name, callback); return name },
@@ -474,25 +480,49 @@ assert.equal(root.listeners.size, 0)
     assert.equal(click.defaultPrevented, true)
     assert.deepEqual(pushed.find(event => event.name === "lush:control_trigger"), {
       name: "lush:control_trigger", payload: {control: "cycle", input_index: 1},
-    }, "click sends control identity and input index without a course map")
+    }, "the click requests only the server-configured course")
     assert.equal(windowRef.LushView.actors.get("pilot", {within: root}).state.courseId, "cycle-run-1",
       "lush-click installs the configured course immediately in the browser actor")
 
     now = 1_500
     assert.equal(windowRef.LushView.actors.get("pilot", {within: root}).state.values.x, 20)
 
+    clockCallbacks.shift()()
     now = 1_500
     assert.equal(windowRef.LushView.controls.trigger("cycle", {within: root}), true,
       "the scoped JavaScript trigger uses the same local and server path as lush-click")
     assert.deepEqual(pushed.filter(event => event.name === "lush:control_trigger").map(event => event.payload), [
       {control: "cycle", input_index: 1},
       {control: "cycle", input_index: 2},
-    ], "configured courses cycle in declaration order across all trigger sources")
+    ], "configured courses cycle in declaration order without client position or timing claims")
+
+    eventHandlers.get("lush:actor_snapshot")({
+      actor: "pilot", sampled_at_ms: 1_100, values: {x: 11, y: 20}, change_rates: {x: 0, y: 0},
+      change_rate_bases: {x: 100, y: 100}, boundaries: {x: [0, 200], y: [0, 100]},
+      vectors: {position: ["x", "y"]}, reconciliation: "server_authoritative",
+      controls: {cycle: {
+        type: "trigger", enabled: true, resume_held_keys: true, inputs: [], input_index: 1,
+        course_id_prefix: "cycle-run",
+        courses: [
+          {actor: "pilot", definition: course("x", {add: 20, milliseconds: 1_000})},
+          {actor: "pilot", definition: course("x", {target: 0, milliseconds: 1_000})},
+        ],
+      }},
+      course: {
+        id: "cycle-run-1", origin: {x: 10, y: 20}, started_at: 1_000, repeat: false,
+        steps: [{actions: [{attribute: "x", factors: {add: 20, milliseconds: 1_000}, options: {}}], completion: "all"}],
+      },
+    })
+
+    assert.equal(windowRef.LushView.actors.get("pilot", {within: root}).state.courseId, "cycle-run-2",
+      "a delayed snapshot for the earlier trigger must not restart its course")
     now = 1_750
     assert.equal(windowRef.LushView.actors.get("pilot", {within: root}).state.values.x, 15)
   } finally {
     lifecycle.destroyed.call(hook)
     clock.mock.restore()
+    timers.mock.restore()
+    clearTimers.mock.restore()
     if (originalWindow === undefined) delete globalThis.window
     else globalThis.window = originalWindow
   }

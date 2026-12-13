@@ -64,7 +64,8 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
 }
 
 {
-  const adapter = createActorAdapter()
+  const updates = []
+  const adapter = createActorAdapter({onState: (...update) => updates.push(update)})
   const course = linearCourse("same-id", 1_000, 0, {target: 100, milliseconds: 1_000})
   adapter.receiveSnapshot(courseSnapshot({sampledAt: 1_200, value: 20, course, rate: 100}), {
     clientNowMs: 200,
@@ -80,7 +81,13 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
 
   assert.equal(ignored.ignoredCourseSnapshot, true,
     "an unchanged course id ignores snapshot values, rates, and reconciliation metadata")
+  assert.deepEqual(ignored.serverSample.values, {x: 15},
+    "same-course samples still refresh telemetry with the latest server values")
   assert.equal(adapter.getState("course-actor", 200).values.x, 20)
+  assert.equal(adapter.getState("course-actor", 200).courseId, "same-id",
+    "observing a server sample does not replace the locally running course")
+  assert.equal(updates.length, 1,
+    "observing a same-course server sample does not publish state or reconcile the actor")
   assert.equal(adapter.getState("course-actor", 300).values.x, 30,
     "the active action retains its original resolved rate and cursor")
 }
@@ -130,6 +137,46 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
 }
 
 {
+  const updates = []
+  const adapter = createActorAdapter({onState: (...update) => updates.push(update)})
+  adapter.attachActor("course-actor", {
+    values: {x: 0},
+    changeRates: {x: 0},
+    boundaries: {x: [0, 200]},
+    vectors: {motion: ["x"]},
+    sampledAtMs: 1_000,
+    reconciliation: "client_responsive",
+  })
+  const course = linearCourse("unsynced-local", 1_000, 0)
+  adapter.startCourse("course-actor", course, {nowMs: 1_000, startedAtMs: 1_000})
+  assert.equal(adapter.getState("course-actor", 1_200).values.x, 20)
+
+  adapter.setServerClockOffset(500_000, 1_300)
+  assert.equal(adapter.getState("course-actor", 1_300).values.x, 30,
+    "clock sync rebases an unsynchronized course without adding the server clock offset as elapsed time")
+
+  const updatesBeforeSameCourseSample = updates.length
+  const sameCourse = adapter.receiveSnapshot(courseSnapshot({
+    sampledAt: 501_300,
+    value: 30,
+    course: linearCourse("unsynced-local", 501_000, 0),
+    rate: 100,
+    reconciliation: "client_responsive",
+  }), {
+    clientNowMs: 1_300,
+    serverMinusClientMs: 500_000,
+  })
+
+  assert.equal(sameCourse.ignoredCourseSnapshot, true)
+  assert.equal(adapter.getState("course-actor", 1_300).values.x, 30,
+    "a same-course snapshot does not snap or restart the rebased local course")
+  assert.equal(updates.length, updatesBeforeSameCourseSample,
+    "same-course server telemetry does not publish a reconciliation update")
+  assert.equal(adapter.getState("course-actor", 1_400).values.x, 40,
+    "the locally presented course continues from its pre-sync elapsed time")
+}
+
+{
   const adapter = createActorAdapter()
   const oldCourse = linearCourse("old", 1_000, 0)
   adapter.receiveSnapshot(courseSnapshot({sampledAt: 1_200, value: 20, course: oldCourse, rate: 100}), {
@@ -142,7 +189,7 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
     value: 15,
     course: replacement,
     rate: 0,
-    reconciliation: {mode: "client_responsive", snap_window_ms: 1},
+    reconciliation: {policy: "client_responsive", snap_window_ms: 1},
   }), {clientNowMs: 200, serverMinusClientMs: 1_000, threshold: 1})
 
   assert.equal(corrected.vectorActions.motion.action, "snap",
@@ -150,4 +197,57 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
   assert.equal(adapter.getState("course-actor", 200).values.x, 15)
   assert.equal(adapter.getState("course-actor", 300).values.x, 25,
     "correction preserves the replacement course's resolved action factors and elapsed time")
+}
+
+{
+  const adapter = createActorAdapter()
+  const moving = {
+    id: "moving",
+    started_at: 1_000,
+    origin: {x: 296.52},
+    repeat: true,
+    steps: [{actions: [{attribute: "x", factors: {rate: 180, milliseconds: 1_000}, options: {}}], completion: "all"}],
+  }
+  const movingSnapshot = courseSnapshot({
+    sampledAt: 1_000,
+    value: 296.52,
+    course: moving,
+    rate: 180,
+    reconciliation: "client_responsive",
+  })
+  movingSnapshot.boundaries = {x: [40, 360]}
+  adapter.receiveSnapshot(movingSnapshot, {
+    clientNowMs: 1_000,
+    serverMinusClientMs: 0,
+  })
+
+  const clientPositionAtPause = adapter.getState("course-actor", 1_175).values.x
+  assert.equal(clientPositionAtPause, 328.02)
+
+  const stopSnapshot = courseSnapshot({
+    sampledAt: 1_000,
+    value: 296.52,
+    course: {
+      id: "stop",
+      started_at: 1_175,
+      origin: {x: 296.52},
+      repeat: false,
+      steps: [{actions: [{attribute: "x", factors: {add: 0, milliseconds: 1}, options: {}}], completion: "all"}],
+    },
+    rate: 180,
+    reconciliation: "client_responsive",
+  })
+  stopSnapshot.boundaries = {x: [40, 360]}
+  const stopped = adapter.receiveSnapshot(stopSnapshot, {
+    clientNowMs: 1_175,
+    serverMinusClientMs: 0,
+    threshold: 90,
+  })
+
+  assert.equal(stopped.vectorActions.motion.action, "preserve",
+    "the under-threshold stop sample must preserve client position")
+  assert.equal(adapter.getState("course-actor", 1_175).values.x, clientPositionAtPause,
+    "replacing a course with stop must not rewind to its stale server origin")
+  assert.equal(adapter.getState("course-actor", 1_200).values.x, clientPositionAtPause,
+    "the stop course holds the preserved client position")
 }

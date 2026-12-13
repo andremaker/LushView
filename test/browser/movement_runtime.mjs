@@ -4,7 +4,7 @@ import {createMovement} from "../../priv/static/assets/js/lush_movement.js"
 // No document, animation frame scheduler or renderer is installed.
 const move = createMovement({
   position: [10, 20], baseSpeed: 100, bounds: [[0, 100], [0, 100]],
-  mode: "client-responsive", snapWindowMs: 200, clockOffsetMs: 1000,
+  policy: "client-responsive", snapWindowMs: 200, clockOffsetMs: 1000,
 })
 move.preview("start", [100, 0], 0)
 move.receive({id: "start", position: [10, 20], velocity: [100, 0], timestamp: 1000}, 80)

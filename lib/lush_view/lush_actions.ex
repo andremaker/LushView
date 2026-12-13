@@ -4,7 +4,7 @@ defmodule LushView.LushActions do
 
   A LiveView may implement `handle_lush_action/2` and return either
   `{:accept, reply_fields, socket}` or `{:reject, reason, socket}`. In
-  `:client_responsive` mode, the library advances position toward the validated
+  `:client_responsive` policy, the library advances position toward the validated
   client logical-position target on timed server ticks. A target may opt into
   application assigns with `position_assigns: [:x, :y]` in `:action_targets`;
   without that mapping, position stays in library-private socket state. If the
@@ -87,7 +87,10 @@ defmodule LushView.LushActions do
 
   def on_mount(options, _params, _session, socket) when is_list(options) do
     render_assign = Keyword.get(options, :assign, @default_render_assign)
-    actor_tick_interval_ms = Keyword.get(options, :actor_tick_interval_ms, @default_actor_tick_interval_ms)
+
+    actor_tick_interval_ms =
+      Keyword.get(options, :actor_tick_interval_ms, @default_actor_tick_interval_ms)
+
     on_mount({:default, render_assign, actor_tick_interval_ms}, %{}, %{}, socket)
   end
 
@@ -111,8 +114,14 @@ defmodule LushView.LushActions do
          timestamp = action_timestamp(socket, target),
          {:ok, origin} <- configured_origin(socket, request, target, config, timestamp) do
       course = configured_action_course(id, timestamp, origin, velocity, config)
-      sample = if course, do: ActionCourse.sample(course, timestamp), else: %{position: origin, velocity: velocity}
+
+      sample =
+        if course,
+          do: ActionCourse.sample(course, timestamp),
+          else: %{position: origin, velocity: velocity}
+
       position = clamp_config_position(sample.position, Map.get(config, :bounds))
+
       state = %{
         id: id,
         action: :linear,
@@ -124,9 +133,17 @@ defmodule LushView.LushActions do
         course: course,
         tick_interval_ms: action_tick_interval(config)
       }
+
       socket = put_active_action(socket, target, state)
       course_json = if course, do: ActionCourse.to_json_map(course)
-      reply = %{target: target, position: position, velocity: sample.velocity, timestamp: timestamp}
+
+      reply = %{
+        target: target,
+        position: position,
+        velocity: sample.velocity,
+        timestamp: timestamp
+      }
+
       reply = if course_json, do: Map.put(reply, :course, course_json), else: reply
       {:accept, reply, socket}
     else
@@ -143,14 +160,34 @@ defmodule LushView.LushActions do
         timestamp = System.monotonic_time(:millisecond)
         sampled = sample_action_state(previous_state, timestamp)
         requested_position = Map.get(request, :requested_position)
-        position = clamp_config_position(requested_position || sampled.position, Map.get(previous_state, :bounds))
-        action_state = Map.merge(previous_state, %{id: id, action: :stop, position: position, velocity: [0.0, 0.0], timestamp: timestamp, course: nil})
+
+        position =
+          clamp_config_position(
+            requested_position || sampled.position,
+            Map.get(previous_state, :bounds)
+          )
+
+        action_state =
+          Map.merge(previous_state, %{
+            id: id,
+            action: :stop,
+            position: position,
+            velocity: [0.0, 0.0],
+            timestamp: timestamp,
+            course: nil
+          })
+
         states = Map.put(states, target, action_state)
         owners = Map.delete(runtime_get(socket, :owners, %{}), target)
         positions = Map.put(runtime_get(socket, :positions, %{}), target, position)
         socket = update_runtime(socket, %{states: states, owners: owners, positions: positions})
-        socket = put_render_sample(socket, target, position, [0.0, 0.0], timestamp, id, nil, :idle)
-        {:accept, %{target: target, position: position, velocity: [0.0, 0.0], timestamp: timestamp}, socket}
+
+        socket =
+          put_render_sample(socket, target, position, [0.0, 0.0], timestamp, id, nil, :idle)
+
+        {:accept,
+         %{target: target, position: position, velocity: [0.0, 0.0], timestamp: timestamp},
+         socket}
 
       _no_active_action ->
         {:reject, "action_not_active", socket}
@@ -217,10 +254,17 @@ defmodule LushView.LushActions do
   defp require_base_speed!(request, socket) do
     config = action_target_config(socket, request.target)
     reconciliation = Map.get(config, :reconciliation, %{})
-    mode = Map.get(reconciliation, :mode, request.reconciliation_mode)
+
+    policy =
+      Map.get(
+        reconciliation,
+        :policy,
+        request.reconciliation_policy
+      )
+
     speed = Map.get(config, :base_speed, Map.get(config, :speed_px_per_second))
 
-    if mode == :client_responsive and not (is_number(speed) and speed > 0) do
+    if policy == :client_responsive and not (is_number(speed) and speed > 0) do
       raise ArgumentError,
             "client-responsive movement target #{inspect(request.target)} requires a positive base_speed"
     end
@@ -234,9 +278,15 @@ defmodule LushView.LushActions do
        ) do
     target_config = action_target_config(socket_before_action, request.target)
     configured_reconciliation = Map.get(target_config, :reconciliation, %{})
-    mode = Map.get(configured_reconciliation, :mode, request.reconciliation_mode)
 
-    if mode != :client_responsive do
+    policy =
+      Map.get(
+        configured_reconciliation,
+        :policy,
+        request.reconciliation_policy
+      )
+
+    if policy != :client_responsive do
       {reply_fields, socket}
     else
       target_position =
@@ -328,12 +378,13 @@ defmodule LushView.LushActions do
 
       socket =
         update_runtime(socket, %{
-          reports: Map.put(reports, target, %{
-            report
-            | velocity: velocity,
-              timestamp: timestamp,
-              bounds: bounds
-          })
+          reports:
+            Map.put(reports, target, %{
+              report
+              | velocity: velocity,
+                timestamp: timestamp,
+                bounds: bounds
+            })
         })
 
       {:ok,
@@ -460,8 +511,11 @@ defmodule LushView.LushActions do
     case position_assign_keys(target_config) do
       [x_key, y_key] ->
         case {Map.get(socket.assigns, x_key), Map.get(socket.assigns, y_key)} do
-          {x, y} when is_number(x) and is_number(y) -> [x, y]
-          _invalid_assigns -> private_position(socket, target) || action_state_position(socket, target, fallback)
+          {x, y} when is_number(x) and is_number(y) ->
+            [x, y]
+
+          _invalid_assigns ->
+            private_position(socket, target) || action_state_position(socket, target, fallback)
         end
 
       _without_mapping ->
@@ -503,8 +557,17 @@ defmodule LushView.LushActions do
         action_states = Map.put(action_states, target, Map.put(action_state, :position, position))
         socket = update_runtime(socket, %{states: action_states})
         state = Map.fetch!(action_states, target)
-        put_render_sample(socket, target, position, state.velocity, state.timestamp, state.id,
-          Map.get(state, :course), if(state.velocity == [0, 0], do: :idle, else: :moving))
+
+        put_render_sample(
+          socket,
+          target,
+          position,
+          state.velocity,
+          state.timestamp,
+          state.id,
+          Map.get(state, :course),
+          if(state.velocity == [0, 0], do: :idle, else: :moving)
+        )
 
       _missing_state ->
         socket
@@ -548,7 +611,11 @@ defmodule LushView.LushActions do
         end
       end)
 
-    socket = update_runtime(socket, %{positions: Map.merge(positions, runtime_get(socket, :positions, %{}))})
+    socket =
+      update_runtime(socket, %{
+        positions: Map.merge(positions, runtime_get(socket, :positions, %{}))
+      })
+
     current = Map.get(socket.assigns, render_assign, %{})
     assign(socket, render_assign, Map.merge(render, current))
   end
@@ -576,8 +643,13 @@ defmodule LushView.LushActions do
     render_assign = runtime_get(socket, :render_assign, @default_render_assign)
     current = Map.get(Map.get(socket.assigns, render_assign, %{}), target, %{})
     updates = Map.get(current, :updates, 0) + 1
-    render = Map.put(Map.get(socket.assigns, render_assign, %{}), target,
-      render_sample(position, velocity, timestamp, action_id, course, phase, updates))
+
+    render =
+      Map.put(
+        Map.get(socket.assigns, render_assign, %{}),
+        target,
+        render_sample(position, velocity, timestamp, action_id, course, phase, updates)
+      )
 
     assign(socket, render_assign, render)
   end
@@ -596,7 +668,10 @@ defmodule LushView.LushActions do
     case {Map.get(request, :requested_velocity), speed} do
       {[x, y], speed} when is_number(x) and is_number(y) and is_number(speed) and speed > 0 ->
         magnitude = :math.sqrt(x * x + y * y)
-        if magnitude > 0, do: {:ok, [x / magnitude * speed, y / magnitude * speed]}, else: {:error, :zero_velocity}
+
+        if magnitude > 0,
+          do: {:ok, [x / magnitude * speed, y / magnitude * speed]},
+          else: {:error, :zero_velocity}
 
       {_requested, _speed} ->
         case Map.get(config, :velocity) do
@@ -611,7 +686,7 @@ defmodule LushView.LushActions do
     origin =
       Map.get(request, :requested_position) ||
         if(previous, do: sample_action_state(previous, now).position) ||
-          private_position(socket, target) || Map.get(config, :position)
+        private_position(socket, target) || Map.get(config, :position)
 
     with {:ok, origin} <- validate_vector(origin) do
       {:ok, clamp_config_position(origin, Map.get(config, :bounds))}
@@ -629,8 +704,11 @@ defmodule LushView.LushActions do
 
   defp configured_action_course(id, timestamp, origin, velocity, config) do
     case Map.get(config, :action_course) do
-      nil -> nil
-      specification -> build_configured_action_course(id, timestamp, origin, velocity, config, specification)
+      nil ->
+        nil
+
+      specification ->
+        build_configured_action_course(id, timestamp, origin, velocity, config, specification)
     end
   end
 
@@ -651,13 +729,21 @@ defmodule LushView.LushActions do
     actions =
       [
         %{to: first, duration_ms: leg_duration(origin, first, speed)}
-      ] ++ pause ++
+      ] ++
+        pause ++
         [
           %{to: second, duration_ms: leg_duration(first, second, speed)}
-        ] ++ pause ++
+        ] ++
+        pause ++
         [%{to: origin, duration_ms: leg_duration(second, origin, speed)}]
 
-    ActionCourse.new!(id: id, started_at: timestamp, origin: origin, actions: actions, repeat: true)
+    ActionCourse.new!(
+      id: id,
+      started_at: timestamp,
+      origin: origin,
+      actions: actions,
+      repeat: true
+    )
   end
 
   defp course_axis(:x), do: 0
@@ -670,15 +756,27 @@ defmodule LushView.LushActions do
   end
 
   defp clamp_config_position(position, nil), do: position
-  defp clamp_config_position(position, bounds), do: LushView.Reconciliation.clamp_position(position, bounds)
+
+  defp clamp_config_position(position, bounds),
+    do: LushView.Reconciliation.clamp_position(position, bounds)
 
   defp put_active_action(socket, target, action_state) do
     states = Map.put(runtime_get(socket, :states, %{}), target, action_state)
     owners = Map.put(runtime_get(socket, :owners, %{}), target, action_state.id)
     positions = Map.put(runtime_get(socket, :positions, %{}), target, action_state.position)
     socket = update_runtime(socket, %{states: states, owners: owners, positions: positions})
-    socket = put_render_sample(socket, target, action_state.position, action_state.velocity, action_state.timestamp,
-      action_state.id, action_state.course, :moving)
+
+    socket =
+      put_render_sample(
+        socket,
+        target,
+        action_state.position,
+        action_state.velocity,
+        action_state.timestamp,
+        action_state.id,
+        action_state.course,
+        :moving
+      )
 
     if action_state.velocity == [0, 0] and is_nil(action_state.course) do
       socket
@@ -700,6 +798,7 @@ defmodule LushView.LushActions do
     if is_nil(current_interval) or interval_ms < current_interval do
       if timer = runtime_get(socket, :action_tick_timer, nil), do: Process.cancel_timer(timer)
       timer = Process.send_after(self(), :lush_action_tick, interval_ms)
+
       update_runtime(socket, %{
         action_tick_scheduled?: true,
         action_tick_interval_ms: interval_ms,
@@ -734,40 +833,74 @@ defmodule LushView.LushActions do
   @doc false
   def advance_actions(socket, now \\ System.monotonic_time(:millisecond), schedule? \\ true) do
     pursuits = runtime_get(socket, :pursuits, %{})
+
     {states, owners, positions, socket} =
-      Enum.reduce(runtime_get(socket, :states, %{}), {%{}, runtime_get(socket, :owners, %{}), runtime_get(socket, :positions, %{}), socket},
+      Enum.reduce(
+        runtime_get(socket, :states, %{}),
+        {%{}, runtime_get(socket, :owners, %{}), runtime_get(socket, :positions, %{}), socket},
         fn {target, state}, {states, owners, positions, socket} ->
           if Map.get(state, :action) == :linear do
             case Map.get(pursuits, target) do
               nil ->
                 sample = sample_action_state(state, now)
-                state = Map.merge(state, %{position: sample.position, velocity: sample.velocity, timestamp: now})
+
+                state =
+                  Map.merge(state, %{
+                    position: sample.position,
+                    velocity: sample.velocity,
+                    timestamp: now
+                  })
+
                 positions = Map.put(positions, target, sample.position)
-                socket = put_render_sample(socket, target, sample.position, sample.velocity, now,
-                  state.id, Map.get(state, :course), :moving)
+
+                socket =
+                  put_render_sample(
+                    socket,
+                    target,
+                    sample.position,
+                    sample.velocity,
+                    now,
+                    state.id,
+                    Map.get(state, :course),
+                    :moving
+                  )
+
                 socket = put_timestamp_assign(socket, state, now)
                 {Map.put(states, target, state), owners, positions, socket}
 
               pursuit ->
                 position = Map.get(positions, target, state.position)
-                socket = put_render_sample(socket, target, position, state.velocity, state.timestamp,
-                  state.id, Map.get(state, :course), :moving)
+
+                socket =
+                  put_render_sample(
+                    socket,
+                    target,
+                    position,
+                    state.velocity,
+                    state.timestamp,
+                    state.id,
+                    Map.get(state, :course),
+                    :moving
+                  )
+
                 socket = put_timestamp_assign(socket, pursuit, state.timestamp)
                 {Map.put(states, target, state), owners, positions, socket}
             end
           else
             {Map.put(states, target, state), owners, positions, socket}
           end
-        end)
+        end
+      )
 
-    socket = update_runtime(socket, %{
-      states: states,
-      owners: owners,
-      positions: positions,
-      action_tick_scheduled?: false,
-      action_tick_interval_ms: nil,
-      action_tick_timer: nil
-    })
+    socket =
+      update_runtime(socket, %{
+        states: states,
+        owners: owners,
+        positions: positions,
+        action_tick_scheduled?: false,
+        action_tick_interval_ms: nil,
+        action_tick_timer: nil
+      })
 
     interval =
       states
@@ -778,7 +911,9 @@ defmodule LushView.LushActions do
       end)
       |> then(fn active_states ->
         case active_states do
-          [] -> nil
+          [] ->
+            nil
+
           _ ->
             active_states
             |> Enum.map(fn {_target, state} ->
@@ -880,12 +1015,13 @@ defmodule LushView.LushActions do
         end
       end)
 
-    socket = update_runtime(socket, %{
-      states: action_states,
-      pursuits: pursuits,
-      positions: positions,
-      pursuit_scheduled?: false
-    })
+    socket =
+      update_runtime(socket, %{
+        states: action_states,
+        pursuits: pursuits,
+        positions: positions,
+        pursuit_scheduled?: false
+      })
 
     if schedule? and map_size(pursuits) > 0 do
       Process.send_after(self(), :lush_position_pursuit_tick, @pursuit_tick_ms)
@@ -924,8 +1060,10 @@ defmodule LushView.LushActions do
            validate_optional_time(Map.get(params, "position_age_ms")),
          {:ok, reconciliation_window_ms} <-
            validate_optional_window(Map.get(params, "reconciliation_window_ms")),
-         {:ok, reconciliation_mode} <-
-           validate_optional_mode(Map.get(params, "reconciliation_mode")) do
+         {:ok, reconciliation_policy} <-
+           validate_optional_policy(
+             Map.get(params, "reconciliation_policy")
+           ) do
       {:ok,
        %{
          id: id,
@@ -938,7 +1076,7 @@ defmodule LushView.LushActions do
          position_server_timestamp_ms: position_server_timestamp_ms,
          position_age_ms: position_age_ms,
          reconciliation_window_ms: reconciliation_window_ms,
-         reconciliation_mode: reconciliation_mode
+         reconciliation_policy: reconciliation_policy
        }}
     end
   end
@@ -957,8 +1095,10 @@ defmodule LushView.LushActions do
            validate_optional_time(Map.get(params, "position_age_ms")),
          {:ok, reconciliation_window_ms} <-
            validate_optional_window(Map.get(params, "reconciliation_window_ms")),
-         {:ok, reconciliation_mode} <-
-           validate_optional_mode(Map.get(params, "reconciliation_mode")) do
+         {:ok, reconciliation_policy} <-
+           validate_optional_policy(
+             Map.get(params, "reconciliation_policy")
+           ) do
       {:ok,
        %{
          id: id,
@@ -970,7 +1110,7 @@ defmodule LushView.LushActions do
          position_server_timestamp_ms: position_server_timestamp_ms,
          position_age_ms: position_age_ms,
          reconciliation_window_ms: reconciliation_window_ms,
-         reconciliation_mode: reconciliation_mode
+         reconciliation_policy: reconciliation_policy
        }}
     end
   end
@@ -1045,9 +1185,9 @@ defmodule LushView.LushActions do
 
   defp validate_optional_time(_value), do: {:error, "invalid_position_timing"}
 
-  defp validate_optional_mode(nil), do: {:ok, nil}
-  defp validate_optional_mode("client-responsive"), do: {:ok, :client_responsive}
-  defp validate_optional_mode(_mode), do: {:error, "invalid_reconciliation_mode"}
+  defp validate_optional_policy(nil), do: {:ok, nil}
+  defp validate_optional_policy("client-responsive"), do: {:ok, :client_responsive}
+  defp validate_optional_policy(_policy), do: {:error, "invalid_reconciliation_policy"}
 
   defp validate_vector([x, y]) do
     if valid_number?(x) and valid_number?(y) and abs(x) <= @max_abs_velocity and

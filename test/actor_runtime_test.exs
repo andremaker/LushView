@@ -569,6 +569,118 @@ defmodule LushView.ActorRuntimeTest do
     assert socket.private.lush_view.actors.pilot.attributes.x.change_rate == 0
   end
 
+  test "client-responsive reconciliation pursues a stopped endpoint over an active stop course" do
+    socket =
+      actor_socket(
+        %{x: %{value: 78.6, change_rate_base: 180, boundaries: {40, 360}}},
+        reconciliation: %{policy: :client_responsive, snap_window_ms: 500}
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:ok, socket} =
+             ActorRuntime.set_action_course(
+               socket,
+               :pilot,
+               %{
+                 id: "stop",
+                 repeat: false,
+                 steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+               },
+               sampled_at
+             )
+
+    assert {:ok, socket} =
+             ActorRuntime.reconcile(
+               socket,
+               :pilot,
+               %{sampled_at_ms: 100, values: %{x: 53.166}, change_rates: %{x: 0}},
+               sampled_at
+             )
+
+    socket = ActorRuntime.advance(socket, sampled_at + 100)
+
+    assert_in_delta socket.assigns.lush.pilot.x,
+                    60.6,
+                    0.001,
+                    "the active stop course must not suppress pursuit toward the client's endpoint"
+
+    assert socket.private.lush_view.actors.pilot.attributes.x.change_rate == -180
+  end
+
+  test "client-authoritative policy adopts the projected client sample without server pursuit" do
+    socket =
+      actor_socket(
+        %{x: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}},
+        reconciliation: %{policy: :client_authoritative}
+      )
+
+    assert {:ok, socket} =
+             ActorRuntime.reconcile(
+               socket,
+               :pilot,
+               %{
+                 sampled_at_ms: 100,
+                 values: %{x: 20},
+                 change_rates: %{x: 10},
+                 position_age_ms: 500
+               },
+               1_000
+             )
+
+    actor = socket.private.lush_view.actors.pilot
+    assert_in_delta actor.attributes.x.value, 25, 0.0001
+    assert actor.attributes.x.change_rate == 10
+    assert actor.targets == %{}
+    assert actor.target_change_rates == %{}
+    assert is_nil(actor.target_sampled_at)
+
+    socket = ActorRuntime.advance(socket, 1_500)
+    assert_in_delta socket.private.lush_view.actors.pilot.attributes.x.value, 30, 0.0001
+  end
+
+  test "client-authoritative samples keep the configured course timeline but drive actor values" do
+    socket =
+      actor_socket(
+        %{x: %{value: 0, change_rate_base: 100, boundaries: {0, 200}}},
+        reconciliation: %{policy: :client_authoritative}
+      )
+
+    started_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:ok, socket} =
+             ActorRuntime.set_action_course(
+               socket,
+               :pilot,
+               %{
+                 id: "configured-course",
+                 repeat: false,
+                 steps: [LushView.action(:x, add: 100, milliseconds: 1_000)]
+               },
+               started_at
+             )
+
+    assert {:ok, socket} =
+             ActorRuntime.reconcile(
+               socket,
+               :pilot,
+               %{sampled_at_ms: 100, values: %{x: 80}, change_rates: %{x: 20}},
+               started_at + 500
+             )
+
+    actor = socket.private.lush_view.actors.pilot
+    assert actor.attributes.x.value == 80
+    assert actor.attributes.x.change_rate == 20
+    assert actor.active_course.id == "configured-course"
+    assert actor.active_course.progress.step_elapsed_ms == 500
+
+    socket = ActorRuntime.advance(socket, started_at + 600)
+    actor = socket.private.lush_view.actors.pilot
+    assert_in_delta actor.attributes.x.value, 82, 0.0001
+    assert actor.active_course.id == "configured-course"
+    assert actor.active_course.progress.step_elapsed_ms == 600
+  end
+
   test "vector pursuit uses normalized direction and per-attribute base capacities without overshoot" do
     socket =
       actor_socket(
@@ -829,7 +941,12 @@ defmodule LushView.ActorRuntimeTest do
 
     socket =
       LushView.lush(socket,
-        actors: [pilot: [attributes: %{x: %{value: 0, change_rate_base: 10}}]],
+        actors: [
+          pilot: [
+            attributes: %{x: %{value: 0, change_rate_base: 10}},
+            reconciliation: %{policy: :client_responsive}
+          ]
+        ],
         controls: [
           sequence: [type: :trigger, courses: [{:pilot, first_course}, {:pilot, second_course}]]
         ]
@@ -855,6 +972,9 @@ defmodule LushView.ActorRuntimeTest do
     assert first_reply.accepted
     first = socket.private.lush_view.actors.pilot.active_course
     assert first.id == "#{control.course_id_prefix}-1"
+    assert first.started_at == sampled_at + 10
+    assert first.origin == %{x: 0}
+    assert socket.private.lush_view.actors.pilot.attributes.x.value == 0
     assert Keyword.fetch!(hd(hd(first.steps).actions).factors, :target) == 20
 
     assert {:halt, second_reply, socket} =
@@ -880,6 +1000,23 @@ defmodule LushView.ActorRuntimeTest do
 
     refute replay_reply.accepted
     assert replay_reply.reason == :stale_input_index
+    assert unchanged.private.lush_view.actors.pilot.active_course.id == second.id
+
+    assert {:halt, malformed_reply, unchanged} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{
+                 "control" => "sequence",
+                 "input_index" => 4,
+                 "started_at_ms" => sampled_at,
+                 "origin_values" => %{"x" => 12}
+               },
+               socket,
+               sampled_at + 30
+             )
+
+    refute malformed_reply.accepted
+    assert malformed_reply.reason == :client_course_not_allowed
     assert unchanged.private.lush_view.actors.pilot.active_course.id == second.id
 
     assert {:halt, injected_reply, unchanged} =

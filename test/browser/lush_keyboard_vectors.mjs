@@ -28,7 +28,7 @@ const targetAttributes = new Map([
   ["lush-extrapolate", "cx cy"],
   ["lush-extrapolate-with", "data-vx data-vy"],
   ["lush-bounds", "cx:40:360 cy:150:150"],
-  ["lush-reconcile-mode", "client-responsive"],
+  ["lush-reconcile-policy", "client-responsive"],
   ["lush-reconcile-snap-window-ms", "500"],
   ["cx", "40"],
   ["cy", "150"],

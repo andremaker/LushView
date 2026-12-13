@@ -24,7 +24,7 @@ function publish(window, root, value) {
       changeRateBases: {x: 4},
       boundaries: {x: [0, 20]},
       vectors: {movement: ["x"]},
-      reconciliation: {mode: "client_responsive", snap_window_ms: 500},
+      reconciliation: {policy: "client_responsive", snap_window_ms: 500},
     },
     server: {
       sample: {sampled_at_ms: 100, values: {x: 9}, change_rates: {x: 2}},

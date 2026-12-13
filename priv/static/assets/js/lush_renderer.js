@@ -109,7 +109,7 @@ function options(element, scope = element) {
     attributes, axes, extrapolate, bounds,
     velocityAttributes: new Map([...extrapolate].flatMap((key, i) => velocities[i] ? [[key, velocities[i]]] : [])),
     reconcile: attributeList(element, "lush-reconcile"),
-    mode: element.getAttribute("lush-reconcile-mode"),
+    policy: element.getAttribute("lush-reconcile-policy"),
     clockOffsetMs: serverClockOffsetFor(scope),
     bufferMs: numericOption(element, "lush-buffer"),
     maxExtrapolationMs: numericOption(element, "lush-max-extrapolation"),

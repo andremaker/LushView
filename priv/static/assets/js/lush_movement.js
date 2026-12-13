@@ -358,7 +358,7 @@ class Movement {
     this.reconcile = options.reconcile
     this.velocityAttributes = options.velocityAttributes
     this.bounds = options.bounds
-    this.clientResponsive = options.mode === "client-responsive"
+    this.clientResponsive = options.policy === "client-responsive"
     this.buffer = options.bufferMs ?? (this.clientResponsive ? 0 : 80)
     this.maxExtrapolation = options.maxExtrapolationMs ?? 100
     this.correctionDuration = options.correctionDurationMs ?? (this.clientResponsive ? 350 : 150)

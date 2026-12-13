@@ -182,17 +182,24 @@ replacement are separate operations.
 
 ## Reconciliation and rendering
 
-The configured reconciliation mode governs synchronization. In the
-client-responsive mode, the client predicts immediately, compares its logical
+The configured reconciliation policy governs synchronization. In the
+client-responsive policy, the client predicts immediately, compares its logical
 state with the server state projected using the server's sample timestamp, and
 snaps only when divergence exceeds the configured threshold. Within tolerance,
 the server pursues the client target at the applicable base rate. Pursuit
 applies regardless of whether either side is currently moving, and proceeds
 toward the target even when the server is ahead.
 
+Under `:client_authoritative`, validated client samples are projected to server
+time, constrained by boundaries, and adopted directly. This policy does not
+pursue the client position. If an action course is active, the server keeps its
+configured course cursor and advances its timeline, while actor values continue
+from the adopted sample and accepted rates. A sample does not implicitly
+invalidate or replace the course.
+
 Reconcile attributes together only when they belong to the same declared
 vector. Assess each vector independently using the resultant magnitude of its
-divergence, as agreed for the existing reconciliation mode. Avoid grouping
+divergence, as agreed for the existing reconciliation policy. Avoid grouping
 attributes with incompatible units, such as pixel position and opacity, in one
 reconciled vector: their combined magnitude has no consistent meaning. A more
 general comparison policy can be designed later.

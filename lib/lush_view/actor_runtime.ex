@@ -356,7 +356,10 @@ defmodule LushView.ActorRuntime do
   defp normalize_control_input_index(_index), do: {:error, :invalid_input_index}
 
   defp client_course_supplied?(params),
-    do: Map.has_key?(params, "course") or Map.has_key?(params, :course)
+    do:
+      Enum.any?([:course, :origin_values, :started_at_ms], fn key ->
+        Map.has_key?(params, Atom.to_string(key)) or Map.has_key?(params, key)
+      end)
 
   defp rejected_control(socket, reason, detail \\ nil) do
     reply = %{accepted: false, reason: reason}
@@ -795,7 +798,7 @@ defmodule LushView.ActorRuntime do
     end
   end
 
-  @doc "Accepts a newer named client sample and stores projected vector targets for pursuit."
+  @doc "Accepts a newer named client sample and applies the actor's reconciliation policy."
   def reconcile(socket, actor_name, report, now_ms \\ System.monotonic_time(:millisecond))
 
   def reconcile(socket, actor_name, report, now_ms)
@@ -816,13 +819,38 @@ defmodule LushView.ActorRuntime do
       runtime = runtime(socket)
       actor_state = get_in(runtime, [@actors_key, actor_name])
 
-      actor_state = %{
-        actor_state
-        | targets: projected.values,
-          target_change_rates: projected.change_rates,
-          target_sampled_at: now_ms,
-          last_client_sampled_at: sampled_at
-      }
+      actor_state =
+        if client_authoritative?(actor_state.reconciliation) do
+          attributes =
+            Map.new(actor_state.attributes, fn {name, state} ->
+              case Map.fetch(projected.values, name) do
+                {:ok, value} ->
+                  rate = Map.fetch!(projected.change_rates, name)
+                  {value, rate} = clamp_and_constrain(value, rate, state.boundaries)
+                  {name, %{state | value: value, change_rate: rate, sampled_at: now_ms}}
+
+                :error ->
+                  {name, state}
+              end
+            end)
+
+          %{
+            actor_state
+            | attributes: attributes,
+              targets: %{},
+              target_change_rates: %{},
+              target_sampled_at: nil,
+              last_client_sampled_at: sampled_at
+          }
+        else
+          %{
+            actor_state
+            | targets: projected.values,
+              target_change_rates: projected.change_rates,
+              target_sampled_at: now_ms,
+              last_client_sampled_at: sampled_at
+          }
+        end
 
       socket = update_actor_state(socket, actor_name, actor_state)
       socket = publish_actor_snapshots(socket, %{actor_name => actor_state}, now_ms)
@@ -864,9 +892,47 @@ defmodule LushView.ActorRuntime do
         advance_continuous_attributes(actor_state, now_ms)
 
       course ->
-        advance_course_attributes(actor_state, course, now_ms)
+        cond do
+          client_authoritative?(actor_state.reconciliation) ->
+            actor_state = advance_course_cursor(actor_state, course, now_ms)
+            advance_continuous_attributes(actor_state, now_ms)
+
+          client_responsive?(actor_state.reconciliation) and
+              map_size(Map.get(actor_state, :targets, %{})) > 0 ->
+            actor_state = advance_course_cursor(actor_state, course, now_ms)
+            advance_continuous_attributes(actor_state, now_ms)
+
+          true ->
+            advance_course_attributes(actor_state, course, now_ms)
+        end
     end
   end
+
+  defp advance_course_cursor(actor_state, course, now_ms) do
+    current_values =
+      Map.new(actor_state.attributes, fn {name, state} -> {name, state.value} end)
+
+    sample = advance_action_course_safely(course, current_values, now_ms)
+    invalid? = not is_nil(Map.get(sample, :invalid_reason))
+
+    %{
+      actor_state
+      | active_course: if(invalid?, do: nil, else: sample.course),
+        active_course_completed?: sample.completed? or invalid?
+    }
+  end
+
+  defp client_responsive?(reconciliation),
+    do: reconciliation_policy(reconciliation) == :client_responsive
+
+  defp client_authoritative?(reconciliation),
+    do: reconciliation_policy(reconciliation) == :client_authoritative
+
+  defp reconciliation_policy(reconciliation) when is_map(reconciliation) do
+    Map.get(reconciliation, :policy, Map.get(reconciliation, "policy"))
+  end
+
+  defp reconciliation_policy(policy), do: policy
 
   defp advance_course_attributes(actor_state, course, now_ms) do
     current_values =
@@ -1528,21 +1594,32 @@ defmodule LushView.ActorRuntime do
   defp timer_actor_active?(actor_state) do
     case Map.get(actor_state, :active_course) do
       nil ->
-        pursuit_active? =
-          Enum.any?(actor_state.targets, fn {name, target} ->
-            state = Map.fetch!(actor_state.attributes, name)
-            target_rate = Map.get(actor_state.target_change_rates, name, 0)
-            abs(target - state.value) > 0.000001 or target_rate != 0
-          end)
-
-        direct_motion_active? =
-          Enum.any?(actor_state.attributes, fn {_name, state} -> state.change_rate != 0 end)
-
-        pursuit_active? or direct_motion_active?
+        actor_motion_active?(actor_state)
 
       _course ->
-        not Map.get(actor_state, :active_course_completed?, false)
+        if reconciliation_policy(Map.get(actor_state, :reconciliation)) in [
+             :client_responsive,
+             :client_authoritative
+           ] and Map.get(actor_state, :active_course_completed?, false) do
+          actor_motion_active?(actor_state)
+        else
+          not Map.get(actor_state, :active_course_completed?, false)
+        end
     end
+  end
+
+  defp actor_motion_active?(actor_state) do
+    pursuit_active? =
+      Enum.any?(actor_state.targets, fn {name, target} ->
+        state = Map.fetch!(actor_state.attributes, name)
+        target_rate = Map.get(actor_state.target_change_rates, name, 0)
+        abs(target - state.value) > 0.000001 or target_rate != 0
+      end)
+
+    direct_motion_active? =
+      Enum.any?(actor_state.attributes, fn {_name, state} -> state.change_rate != 0 end)
+
+    pursuit_active? or direct_motion_active?
   end
 
   defp handle_tick(socket) do

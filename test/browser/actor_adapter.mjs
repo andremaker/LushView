@@ -49,16 +49,17 @@ const autoAttached = adapter.receiveSnapshot({
 assert.equal(autoAttached.initial, true, "unseen actors initialize from the server sample")
 assert.deepEqual(adapter.getState("drone", 1200).values, {altitude: 50})
 
-const defaultWindowAdapter = createActorAdapter()
-defaultWindowAdapter.attachActor("ship", {
+const baseWindowAdapter = createActorAdapter()
+baseWindowAdapter.attachActor("ship", {
   values: {x: 80, y: 0},
   changeRates: {x: 0, y: 0},
+  changeRateBases: {x: 180, y: 180},
   boundaries: {},
   vectors: {position: ["x", "y"]},
   sampledAtMs: 1000,
   reconciliation: "client_responsive",
 })
-const defaultWindow = defaultWindowAdapter.receiveSnapshot({
+const baseWindowSample = baseWindowAdapter.receiveSnapshot({
   actor: "ship",
   sampled_at_ms: 1000,
   values: {x: 0, y: 0},
@@ -66,34 +67,56 @@ const defaultWindow = defaultWindowAdapter.receiveSnapshot({
   change_rate_bases: {x: 180, y: 180},
   boundaries: {},
   vectors: {position: ["x", "y"]},
-  reconciliation: "client_responsive",
+  reconciliation: {policy: "client_responsive", snap_window_ms: 500},
 }, {clientNowMs: 1000, serverMinusClientMs: 0})
-assert.equal(defaultWindow.vectorActions.position.action, "preserve",
-  "default 500 ms window uses the vector's max base rate (180 px/s -> 90 px), not a fixed distance")
+assert.equal(baseWindowSample.vectorActions.position.action, "preserve",
+  "the legacy base-speed window remains available while both current rates are zero")
 
-const windowOverride = defaultWindowAdapter.receiveSnapshot({
+const elapsedServerAdapter = createActorAdapter()
+elapsedServerAdapter.attachActor("ship", {
+  values: {x: 148, y: 0},
+  changeRates: {x: 0, y: 0},
+  changeRateBases: {x: 180, y: 180},
+  boundaries: {},
+  vectors: {position: ["x", "y"]},
+  sampledAtMs: 1000,
+  reconciliation: "client_responsive",
+})
+const elapsedServerSample = elapsedServerAdapter.receiveSnapshot({
   actor: "ship",
-  sampled_at_ms: 1100,
+  sampled_at_ms: 1000,
   values: {x: 0, y: 0},
-  change_rates: {x: 0, y: 0},
+  change_rates: {x: 180, y: 0},
   change_rate_bases: {x: 180, y: 180},
   boundaries: {},
   vectors: {position: ["x", "y"]},
-  reconciliation: {mode: "client_responsive", snap_window_ms: 100},
-}, {clientNowMs: 1100, serverMinusClientMs: 0})
-assert.equal(windowOverride.vectorActions.position.action, "snap",
-  "a configured snap window changes the time-derived threshold")
+  reconciliation: {policy: "client_responsive", snap_window_ms: 500},
+}, {clientNowMs: 1325, serverMinusClientMs: 20})
+assert.equal(elapsedServerSample.vectorActions.position.action, "preserve",
+  "reconciliation compares the current client value with the timestamp-projected server value")
+assert.ok(Math.abs(elapsedServerSample.vectorActions.position.divergence - 85.9) < 1e-9,
+  "the server sample advances 345 ms using its timestamp and estimated clock offset")
 
-const explicitOverride = defaultWindowAdapter.receiveSnapshot({
+const explicitAdapter = createActorAdapter()
+explicitAdapter.attachActor("ship", {
+  values: {x: 80, y: 0},
+  changeRates: {x: 0, y: 0},
+  changeRateBases: {x: 180, y: 180},
+  boundaries: {},
+  vectors: {position: ["x", "y"]},
+  sampledAtMs: 1000,
+  reconciliation: "client_responsive",
+})
+const explicitOverride = explicitAdapter.receiveSnapshot({
   actor: "ship",
-  sampled_at_ms: 1200,
+  sampled_at_ms: 1000,
   values: {x: 78, y: 0},
   change_rates: {x: 0, y: 0},
   change_rate_bases: {x: 180, y: 180},
   boundaries: {},
   vectors: {position: ["x", "y"]},
   reconciliation: "client_responsive",
-}, {clientNowMs: 1200, serverMinusClientMs: 0, threshold: 2})
+}, {clientNowMs: 1000, serverMinusClientMs: 0, threshold: 1})
 assert.equal(explicitOverride.vectorActions.position.action, "snap",
   "an explicit snap distance overrides the time-derived threshold")
 
@@ -101,6 +124,7 @@ const perVectorAdapter = createActorAdapter()
 perVectorAdapter.attachActor("rig", {
   values: {x: 80, opacity: 30},
   changeRates: {x: 0, opacity: 0},
+  changeRateBases: {x: 180, opacity: 20},
   boundaries: {},
   vectors: {motion: ["x"], light: ["opacity"]},
   sampledAtMs: 1000,
@@ -117,6 +141,42 @@ const perVector = perVectorAdapter.receiveSnapshot({
   reconciliation: "client_responsive",
 }, {clientNowMs: 1000, serverMinusClientMs: 0})
 assert.equal(perVector.vectorActions.motion.action, "preserve",
-  "the fast vector uses its own 90 unit threshold")
+  "the fast vector uses its own base-speed window despite zero current rates")
 assert.equal(perVector.vectorActions.light.action, "snap",
-  "the slower vector uses its own 10 unit threshold")
+  "the slower vector uses its own smaller base-speed window")
+
+const clientAuthorityAdapter = createActorAdapter()
+clientAuthorityAdapter.attachActor("client", {
+  values: {x: 80, y: 0},
+  changeRates: {x: 0, y: 0},
+  changeRateBases: {x: 180, y: 180},
+  boundaries: {},
+  vectors: {position: ["x", "y"]},
+  sampledAtMs: 1000,
+  reconciliation: {policy: "client_authoritative", snap_window_ms: 500},
+})
+const clientAuthority = clientAuthorityAdapter.receiveSnapshot({
+  actor: "client",
+  sampled_at_ms: 1000,
+  values: {x: 0, y: 0},
+  change_rates: {x: 0, y: 0},
+  change_rate_bases: {x: 180, y: 180},
+  boundaries: {},
+  vectors: {position: ["x", "y"]},
+  reconciliation: {policy: "client_authoritative", snap_window_ms: 500},
+}, {clientNowMs: 1000, serverMinusClientMs: 0})
+assert.equal(clientAuthority.vectorActions.position.action, "preserve",
+  "client-authoritative policy still preserves within-threshold client state")
+const clientAuthorityOutsideThreshold = clientAuthorityAdapter.receiveSnapshot({
+  actor: "client",
+  sampled_at_ms: 1_100,
+  values: {x: 200, y: 0},
+  change_rates: {x: 0, y: 0},
+  change_rate_bases: {x: 180, y: 180},
+  boundaries: {},
+  vectors: {position: ["x", "y"]},
+  reconciliation: {policy: "client_authoritative", snap_window_ms: 500},
+}, {clientNowMs: 1_100, serverMinusClientMs: 0})
+assert.equal(clientAuthorityOutsideThreshold.vectorActions.position.action, "snap",
+  "client-authoritative policy still snaps when divergence exceeds the configured threshold")
+assert.equal(clientAuthorityAdapter.getState("client", 1_100).values.x, 200)

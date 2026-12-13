@@ -97,7 +97,7 @@ defmodule LushView.LushActionsTest do
             position: [10.0, 20.0],
             speed_px_per_second: 100,
             base_speed: 100,
-            reconciliation: %{mode: :client_responsive}
+            reconciliation: %{policy: :client_responsive}
           }
         }
       }
@@ -112,7 +112,12 @@ defmodule LushView.LushActionsTest do
     runtime = runtime(socket)
     state = Map.put(runtime.states["orb"], :position, [30.0, 20.0])
     socket = %{socket | private: put_in(socket.private, [:lush_view, :states, "orb"], state)}
-    socket = %{socket | private: put_in(socket.private, [:lush_view, :positions, "orb"], [30.0, 20.0])}
+
+    socket = %{
+      socket
+      | private: put_in(socket.private, [:lush_view, :positions, "orb"], [30.0, 20.0])
+    }
+
     pursuit = %{
       position: [30.0, 20.0],
       target: [40.0, 20.0],
@@ -122,11 +127,17 @@ defmodule LushView.LushActionsTest do
       position_assigns: nil,
       timestamp_assign: nil
     }
+
     socket = %{
       socket
       | private:
-          Map.put(socket.private, :lush_view, Map.put(runtime(socket), :pursuits, %{"orb" => pursuit}))
+          Map.put(
+            socket.private,
+            :lush_view,
+            Map.put(runtime(socket), :pursuits, %{"orb" => pursuit})
+          )
     }
+
     socket = LushActions.advance_actions(socket, state.timestamp + 1_000, false)
 
     assert LushActions.position(socket, "orb") == [30.0, 20.0]
@@ -134,6 +145,7 @@ defmodule LushView.LushActionsTest do
 
   test "pursuit ticks update private position and action ticks publish the render sample" do
     initial_sample = %{position: [10.0, 20.0], updates: 2}
+
     action = %{
       id: "move",
       action: :linear,
@@ -143,6 +155,7 @@ defmodule LushView.LushActionsTest do
       tick_interval_ms: 100,
       course: nil
     }
+
     pursuit = %{
       position: [10.0, 20.0],
       target: [30.0, 20.0],
@@ -230,7 +243,7 @@ defmodule LushView.LushActionsTest do
 
     socket = %Phoenix.LiveView.Socket{
       assigns: %{
-        __changed__: %{},
+        __changed__: %{}
       },
       private: %{
         lush_view: %{
@@ -266,7 +279,7 @@ defmodule LushView.LushActionsTest do
         __changed__: %{},
         x: 200.0,
         y: 0.0,
-        sampled_at: 1_000,
+        sampled_at: 1_000
       },
       private: %{
         lush_view: %{
@@ -335,7 +348,7 @@ defmodule LushView.LushActionsTest do
       assigns: %{
         __changed__: %{},
         x: 0.0,
-        y: 0.0,
+        y: 0.0
       },
       private: %{
         lush_view: %{
@@ -368,7 +381,7 @@ defmodule LushView.LushActionsTest do
       assigns: %{
         __changed__: %{},
         x: 45.0,
-        y: 100.0,
+        y: 100.0
       },
       private: %{
         lush_view: %{
@@ -404,7 +417,7 @@ defmodule LushView.LushActionsTest do
       assigns: %{
         __changed__: %{},
         x: 355.0,
-        y: 250.0,
+        y: 250.0
       },
       private: %{
         lush_view: %{

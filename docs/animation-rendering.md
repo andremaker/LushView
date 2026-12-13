@@ -56,7 +56,7 @@ scalar outside its declared interval. Attributes must contain finite numeric
 tuples of matching width; unsupported values remain under normal LiveView
 patching.
 
-In client-responsive mode, the action and position reports include the limits
+In client-responsive policy, the action and position reports include the limits
 from `lush-bounds` in the same coordinate order as `lush-extrapolate`. Server
 pursuit validates and applies those limits to its own position and projected
 target, and clears velocity components that point outward at a limit. No
@@ -73,14 +73,14 @@ Declare `lush-bounds` on an element to constrain its rendered coordinates.
 Client-responsive movement reports those limits to the server so its pursuit
 also stays within the same bounds.
 
-## Client-responsive mode (opt-in)
+## Client-responsive policy (opt-in)
 
-`lush-reconcile-mode="client-responsive"` enables a local-prediction handoff for
+`lush-reconcile-policy="client-responsive"` enables a local-prediction handoff for
 an element that declares timestamped positions, velocities, and reconciliation.
 The renderer's default mode is unchanged. Elements stay on the ordinary
 server-sample timeline unless they set this attribute.
 
-The mode defaults to a 0 ms presentation buffer, a 350 ms correction duration,
+The policy defaults to a 0 ms presentation buffer, a 350 ms correction duration,
 a 1500 ms local-preview limit, and a 500 ms snap window. Values remain
 configurable on the element:
 
@@ -100,20 +100,21 @@ local projection while a request waits for a matching render. Declared
   explicit `speed` option passed to the keyboard hook); there is no implicit
   client speed default.
 - `lush-reconcile-snap-window-ms` is milliseconds. In this
-mode, the default snap distance is the greater of 20 px and the larger of the
-previous or incoming speed multiplied by this window. Speeds use px/s, so the
+policy, the default snap distance for a vector is its largest configured
+attribute `change_rate_base` multiplied by this window. Rates use px/s, so the
 result is pixels. `lush-reconcile-snap-threshold` can override that distance in
-pixels. With the default 500 ms window and a base speed of 180 px/s, the default
+pixels. With the default 500 ms window and a base rate of 180 px/s, the default
 threshold is 90 px.
 
 A target's `data-lush-action-id` acknowledges an action request; it does not
 transfer position ownership. The browser keeps a logical position and velocity
-separate from the rendered attributes. It compares that client action course with the
-server action course projected from each timestamp, regardless of whether a sample's
-action ID matches, is old, or is missing. Samples within the configured snap
-distance do not restart or pull the client action course. A gap over the threshold
-updates the client position to the timestamp-projected server position; the
-action ID itself never causes a snap. Stop samples keep the stopped logical
+separate from the rendered attributes. It compares the current client action
+position with the server action course projected from each timestamp to the
+estimated current server time, regardless of whether a sample's action ID
+matches, is old, or is missing. Samples within the configured snap distance do
+not restart or pull the client action course. A gap over the threshold updates
+the client position to the timestamp-projected server position; the action ID
+itself never causes a snap. Stop samples keep the stopped logical
 position until the same threshold is exceeded. An explicit rejected action
 restores the previous client position. A preview timeout or preview limit holds
 the current position and ends local velocity; matching IDs acknowledge a
@@ -138,7 +139,7 @@ The action request includes the target's current logical position, its client
 timestamp, a server-clock projection when synchronized, and an estimated
 one-way transit time as fallback. `LushView.LushActions` validates the
 position and timing metadata, then projects the client position through the
-transit interval using the accepted velocity. In `:client_responsive` mode,
+transit interval using the accepted velocity. In `:client_responsive` policy,
 this projected logical position becomes the server pursuit target. The library advances the configured server
 position assigns toward that target on server time at the accepted movement
 speed; a stop uses the prior movement speed while leaving the reported endpoint
@@ -150,8 +151,8 @@ Applications remain responsible for action and velocity validation. The
 library owns the configured position assigns while a pursuit is active, so
 application motion handlers should not write those same assigns concurrently.
 
-The target declares its reconciliation mode and snap window. In
-`:client_responsive` mode, `LushView.LushActions` uses the validated
+The target declares its reconciliation policy and snap window. In
+`:client_responsive` policy, `LushView.LushActions` uses the validated
 client logical position and estimates where it has advanced by action arrival,
 using the accepted velocity and transit-time metadata. The library advances the
 LiveView's `:x` and `:y` assigns when present, or the two assign names selected
@@ -170,7 +171,7 @@ while the exchange runs. It restarts the exchange after reconnecting. Each hook
 keeps its own estimate. Once synchronized, responsive samples are projected from
 their server timestamp to estimated current server time, including time in
 transit. Before the first valid reply, they retain the renderer's per-element
-arrival estimate. Other timestamped modes continue using that arrival estimate.
+arrival estimate. Other timestamped policies continue using that arrival estimate.
 If a preview exceeds its time limit, it holds at the position reached by the
 shared pixel motion calculation until a matching sample, rejection, or timeout
 resolves it.

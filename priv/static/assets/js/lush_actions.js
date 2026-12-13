@@ -61,8 +61,8 @@ function reconciliationWindow(target) {
   return Number.isFinite(windowMs) && windowMs >= 0 ? windowMs : null
 }
 
-function reconciliationMode(target) {
-  return target?.getAttribute?.("lush-reconcile-mode") || null
+function reconciliationPolicy(target) {
+  return target?.getAttribute?.("lush-reconcile-policy") || null
 }
 
 function targetFor(root, id) {
@@ -209,11 +209,23 @@ export function createLushActionsHook({
       function receiveActorSnapshot(snapshot) {
         if (destroyed) return
         actorSnapshotSeen = true
-        for (const [name, control] of Object.entries(snapshot.controls || {})) {
+        const snapshotControls = Object.entries(snapshot.controls || {})
+        const staleControlSnapshot = snapshotControls.some(([name, control]) =>
+          Number.isInteger(control?.input_index) &&
+          control.input_index < (controlInputIndices.get(name) ?? 0))
+
+        for (const [name, control] of snapshotControls) {
           if (Number.isInteger(control?.input_index)) {
             controlInputIndices.set(name, Math.max(controlInputIndices.get(name) ?? 0, control.input_index))
           }
         }
+
+        if (staleControlSnapshot) {
+          actorRenderer.render(snapshot.actor, performance.now())
+          updateKeyboardAvailability()
+          return
+        }
+
         if (!clockSyncStarted) syncClock()
 
         const clientNowMs = performance.now()
@@ -224,6 +236,21 @@ export function createLushActionsHook({
         })
 
         if (result.ignoredCourseSnapshot) {
+          if (publicWindow) publishActorState(publicWindow, root, snapshot.actor,
+            nowMs => actorAdapter.getState(snapshot.actor, nowMs), {
+              config: {
+                changeRateBases: snapshot.change_rate_bases,
+                boundaries: snapshot.boundaries,
+                vectors: snapshot.vectors,
+                reconciliation: snapshot.reconciliation,
+                course: snapshot.course,
+              },
+              server: {sample: result.serverSample, sameCourse: true},
+              controls: {
+                definitions: snapshot.controls,
+                inputs: snapshot.control_inputs,
+              },
+            })
           actorRenderer.render(snapshot.actor, clientNowMs)
           updateKeyboardAvailability()
           return
@@ -597,7 +624,11 @@ export function createLushActionsHook({
           origin: state.values,
           started_at: startedAt,
         }
-        const result = actorAdapter.startCourse(actor, course, {nowMs: now, startedAtMs: startedAt})
+        const result = actorAdapter.startCourse(actor, course, {
+          nowMs: now,
+          startedAtMs: startedAt,
+          serverMinusClientMs: estimatedServerMinusClientMs,
+        })
         if (!result.accepted) return false
         actorRenderer.render(actor, now)
         if (publicWindow) publishActorState(publicWindow, root, actor, time => actorAdapter.getState(actor, time), {
@@ -650,7 +681,11 @@ export function createLushActionsHook({
           repeat: false,
           steps: [{actions, completion: "all"}],
         }
-        return actorAdapter.startCourse(actor, definition, {nowMs: now, startedAtMs: startedAt}).accepted
+        return actorAdapter.startCourse(actor, definition, {
+          nowMs: now,
+          startedAtMs: startedAt,
+          serverMinusClientMs: estimatedServerMinusClientMs,
+        }).accepted
       }
 
       function pointerControl(name, movement) {
@@ -730,7 +765,7 @@ export function createLushActionsHook({
 
       function syncClock() {
         if (destroyed || typeof hook.pushEvent !== "function" ||
-            (!actorSnapshotSeen && !root.querySelector?.('[lush-reconcile-mode="client-responsive"]') && !hasActionCourses())) return
+            (!actorSnapshotSeen && !root.querySelector?.('[lush-reconcile-policy="client-responsive"]') && !hasActionCourses())) return
         clockSyncStarted = true
         clearTimeout(clockSyncTimer)
         const generation = ++clockSyncGeneration
@@ -838,7 +873,7 @@ export function createLushActionsHook({
         const positionTimestampMs = performance.now()
         const position = logicalPosition(target, positionTimestampMs)
         const reconciliationWindowMs = reconciliationWindow(target)
-        const reconciliationModeValue = reconciliationMode(target)
+        const reconciliationPolicyValue = reconciliationPolicy(target)
         const id = requestId()
         event.preventDefault()
         for (const [priorId, request] of pending) {
@@ -865,7 +900,7 @@ export function createLushActionsHook({
             Object.assign(payload, getPositionTiming())
           }
           if (reconciliationWindowMs !== null) payload.reconciliation_window_ms = reconciliationWindowMs
-          if (reconciliationModeValue) payload.reconciliation_mode = reconciliationModeValue
+          if (reconciliationPolicyValue) payload.reconciliation_policy = reconciliationPolicyValue
           emitMovementTelemetry(target, "sent", ACTION_EVENT, payload)
           hook.pushEvent(ACTION_EVENT, payload, reply => {
             emitMovementTelemetry(target, "received", ACTION_EVENT, reply)

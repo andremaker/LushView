@@ -22,8 +22,8 @@ function reconciliationWindow(target) {
   return Number.isFinite(windowMs) && windowMs >= 0 ? windowMs : null
 }
 
-function reconciliationMode(target) {
-  return target?.getAttribute?.("lush-reconcile-mode") || null
+function reconciliationPolicy(target) {
+  return target?.getAttribute?.("lush-reconcile-policy") || null
 }
 
 function emitMovementTelemetry(element, phase, event, payload) {
@@ -65,7 +65,7 @@ export function createLushKeyboardVectorsHook({
         if (destroyed) return
         const action = acceptedAction
         const element = targetElement()
-        if (action && reconciliationMode(element) === "client-responsive") {
+        if (action && reconciliationPolicy(element) === "client-responsive") {
           const motion = logicalMotion(element)
           if (motion) {
             const payload = {
@@ -123,7 +123,7 @@ export function createLushKeyboardVectorsHook({
         const position = logicalPosition(element, positionTimestampMs)
         const positionTiming = root.__lushPositionTiming?.() || {position_age_ms: 0}
         const reconciliationWindowMs = reconciliationWindow(element)
-        const reconciliationModeValue = reconciliationMode(element)
+        const reconciliationPolicyValue = reconciliationPolicy(element)
         const payload = {
           id,
           action,
@@ -136,7 +136,7 @@ export function createLushKeyboardVectorsHook({
           } : {}),
           ...(element && logicalBounds(element) ? {bounds: logicalBounds(element)} : {}),
           ...(reconciliationWindowMs !== null ? {reconciliation_window_ms: reconciliationWindowMs} : {}),
-          ...(reconciliationModeValue ? {reconciliation_mode: reconciliationModeValue} : {}),
+          ...(reconciliationPolicyValue ? {reconciliation_policy: reconciliationPolicyValue} : {}),
         }
         emitMovementTelemetry(element, "sent", ACTION_EVENT, payload)
         // Sample the outgoing prediction before retiring its pending request.
