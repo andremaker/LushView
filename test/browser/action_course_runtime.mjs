@@ -10,6 +10,10 @@ function action(attribute, factors, options = {}) {
   return {attribute, factors, options}
 }
 
+function vectorAction(vector, attributes, factors, options = {}) {
+  return {...action(vector, factors, options), attributes}
+}
+
 function step(actions, completion = "all") {
   return {actions, completion}
 }
@@ -362,6 +366,60 @@ assert.throws(() => runtime(course([
   assert.throws(() => runtime(course([
     action("x", {add: -10, base_rate: -0.5}),
   ]), {baseRates: {x: 20}}), /positive.*rate|rate.*positive/i)
+}
+
+{
+  const cursor = runtime(course([
+    step([
+      vectorAction("position", ["x", "y"], {add: [40, -20], milliseconds: 500}),
+      vectorAction("offset", ["u", "v"], {rate: [10, -20], milliseconds: 1_000}),
+      vectorAction("goal", ["p", "q"], {target: [20, -10], rate: [10, 5]}),
+      vectorAction("scaled", ["m", "n"], {base_rate: [0.5, 0.25], milliseconds: 1_000}),
+    ]),
+  ], {origin: {x: 0, y: 0, u: 10, v: 20, p: 0, q: 0, m: 0, n: 0}}), {
+    baseRates: {m: 20, n: 80},
+  })
+
+  const sample = advance(cursor, {x: 0, y: 0, u: 10, v: 20, p: 0, q: 0, m: 0, n: 0}, 250)
+  assert.deepEqual({values: sample.values, changeRates: sample.changeRates}, {
+    values: {x: 20, y: -10, u: 12.5, v: 15, p: 2.5, q: -1.25, m: 2.5, n: 5},
+    changeRates: {x: 80, y: -40, u: 10, v: -20, p: 10, q: -5, m: 10, n: 20},
+  }, "vector factors map to dimensions of any matching actor vector")
+}
+
+{
+  const cursor = runtime(course([
+    vectorAction("position", ["x", "y"], {add: [10, 20], rate: [10, 5]}),
+  ], {origin: {x: 0, y: 0}}))
+
+  const sample = advance(cursor, {x: 0, y: 0}, 1_000)
+  assert.deepEqual({values: sample.values, changeRates: sample.changeRates, completed: sample.completed}, {
+    values: {x: 10, y: 5},
+    changeRates: {x: 0, y: 5},
+    completed: false,
+  }, "a vector action waits for its slowest dimension")
+}
+
+{
+  const definition = course([
+    vectorAction("position", ["x", "y"], {add: [10], milliseconds: 500}),
+  ], {origin: {x: 0, y: 0}})
+  assert.throws(() => runtime(definition), /must match the action vector dimensions/)
+}
+
+{
+  const cursor = runtime(course([
+    step([
+      vectorAction("position", ["x", "y"], {add: [10, 20], rate: [10, 10]}),
+      action("z", {add: 15, milliseconds: 1_500}),
+    ], "any"),
+  ], {origin: {x: 0, y: 0, z: 0}}))
+
+  const sample = advance(cursor, {x: 0, y: 0, z: 0}, 1_500)
+  assert.deepEqual({values: sample.values, completed: sample.completed}, {
+    values: {x: 10, y: 15, z: 15},
+    completed: true,
+  }, "any completion applies to whole vector actions rather than individual dimensions")
 }
 
 console.log("Action course runtime tests passed")

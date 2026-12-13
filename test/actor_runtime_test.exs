@@ -37,7 +37,7 @@ defmodule LushView.ActorRuntimeTest do
       attributes =
         Map.new(bases, fn {name, base} -> {name, %{value: 0, change_rate_base: base}} end)
 
-      vectors = [direction: Map.keys(attributes)]
+      vectors = [direction: List.to_tuple(Map.keys(attributes))]
 
       controls =
         sample["contributions"]
@@ -438,7 +438,7 @@ defmodule LushView.ActorRuntimeTest do
         actors: [
           pilot: [
             attributes: %{x: %{value: 0, change_rate_base: 10}},
-            vectors: [direction: [:x]],
+            vectors: [direction: {:x}],
             initial_course: %{
               id: "pilot-course",
               steps: [LushView.action(:x, add: 100, milliseconds: 1_000)],
@@ -576,7 +576,7 @@ defmodule LushView.ActorRuntimeTest do
           x: %{value: 0, change_rate_base: 20, boundaries: {0, 100}},
           y: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}
         },
-        vectors: [direction: [:x, :y]]
+        vectors: [direction: {:x, :y}]
       )
 
     assert {:ok, socket} =
@@ -616,7 +616,7 @@ defmodule LushView.ActorRuntimeTest do
           x: %{value: 0, change_rate_base: 10},
           y: %{value: 0, change_rate_base: 10}
         },
-        vectors: [first: [:x, :y], second: [:x]]
+        vectors: [first: {:x, :y}, second: {:x}]
       )
 
     assert {:error, {:overlapping_vectors, :x}, ^socket} =
@@ -714,7 +714,7 @@ defmodule LushView.ActorRuntimeTest do
               x: %{value: 4, change_rate: 2, change_rate_base: 10, boundaries: {0, 20}},
               y: %{value: 5, change_rate_base: 10, boundaries: {0, 20}}
             },
-            vectors: [position: [:x, :y]],
+            vectors: [position: {:x, :y}],
             reconciliation: :client_responsive
           ]
         ],
@@ -761,7 +761,7 @@ defmodule LushView.ActorRuntimeTest do
               y: %{value: 6, change_rate_base: 10},
               opacity: %{value: 0.8}
             },
-            vectors: [position: [:x, :y]]
+            vectors: [position: {:x, :y}]
           ]
         ],
         controls: [
@@ -926,7 +926,7 @@ defmodule LushView.ActorRuntimeTest do
               x: %{value: 10, change_rate_base: 20, boundaries: {0, 100}},
               y: %{value: 10, change_rate_base: 10, boundaries: {0, 50}}
             },
-            vectors: [position: [:x, :y]]
+            vectors: [position: {:x, :y}]
           ]
         ],
         controls: [
@@ -990,7 +990,7 @@ defmodule LushView.ActorRuntimeTest do
               x: %{value: 90, change_rate_base: 20, boundaries: {0, 100}},
               y: %{value: 5, change_rate_base: 10, boundaries: {-10, 10}}
             },
-            vectors: [position: [:x, :y]]
+            vectors: [position: {:x, :y}]
           ]
         ],
         controls: [
@@ -1051,7 +1051,7 @@ defmodule LushView.ActorRuntimeTest do
               x: %{value: 0, change_rate_base: 10, boundaries: {0, 100}},
               y: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}
             },
-            vectors: [position: [:x, :y]]
+            vectors: [position: {:x, :y}]
           ]
         ],
         controls: [
@@ -1104,7 +1104,7 @@ defmodule LushView.ActorRuntimeTest do
           x: %{value: 0, change_rate_base: 20, boundaries: {0, 100}},
           y: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}
         },
-        [direction: [:x, :y]],
+        [direction: {:x, :y}],
         move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
 
@@ -1134,7 +1134,7 @@ defmodule LushView.ActorRuntimeTest do
           x: %{value: 0, change_rate_base: 20},
           y: %{value: 0, change_rate_base: 10}
         },
-        [direction: [:x, :y]],
+        [direction: {:x, :y}],
         move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
 
@@ -1169,7 +1169,7 @@ defmodule LushView.ActorRuntimeTest do
     socket =
       controlled_actor_socket(
         %{x: %{value: 0, change_rate_base: 20}, y: %{value: 0, change_rate_base: 10}},
-        [direction: [:x, :y]],
+        [direction: {:x, :y}],
         first: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]],
         second: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
@@ -1240,7 +1240,7 @@ defmodule LushView.ActorRuntimeTest do
     socket =
       controlled_actor_socket(
         %{x: %{value: 20, change_rate_base: 10}},
-        [direction: [:x]],
+        [direction: {:x}],
         move: [type: :keyboard, enabled: false, inputs: [{:pilot, :vector, :direction}]]
       )
 
@@ -1292,7 +1292,7 @@ defmodule LushView.ActorRuntimeTest do
     socket =
       controlled_actor_socket(
         %{x: %{value: 0, change_rate_base: 10}},
-        [direction: [:x]],
+        [direction: {:x}],
         move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
 
@@ -1321,7 +1321,7 @@ defmodule LushView.ActorRuntimeTest do
     socket =
       controlled_actor_socket(
         %{x: %{value: 0, change_rate_base: 20}, y: %{value: 0, change_rate_base: 10}},
-        [direction: [:x, :y]],
+        [direction: {:x, :y}],
         move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
 
@@ -1353,7 +1353,8 @@ defmodule LushView.ActorRuntimeTest do
   end
 
   defp actor_socket(attributes, options \\ []) do
-    options = Keyword.put_new(options, :vectors, all_attributes: Map.keys(attributes))
+    options =
+      Keyword.put_new(options, :vectors, all_attributes: List.to_tuple(Map.keys(attributes)))
 
     LushView.lush(
       %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}}},

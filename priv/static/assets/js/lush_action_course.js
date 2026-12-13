@@ -17,12 +17,14 @@ export function startActionCourse(definition, {baseRates = {}, boundaries = {}} 
 
   for (const step of course.steps) {
     for (const action of step.actions) {
-      if (!Object.hasOwn(course.origin, action.attribute)) {
-        throw new TypeError(`action references unknown attribute ${JSON.stringify(action.attribute)}`)
-      }
-      if (Object.hasOwn(action.factors, "base_rate") &&
-          (!Number.isFinite(baseRateValues[action.attribute]) || baseRateValues[action.attribute] <= 0)) {
-        throw new TypeError(`baseRates.${action.attribute} must be positive and finite`)
+      for (const attribute of action.attributes) {
+        if (!Object.hasOwn(course.origin, attribute)) {
+          throw new TypeError(`action references unknown attribute ${JSON.stringify(attribute)}`)
+        }
+        if (Object.hasOwn(action.factors, "base_rate") &&
+            (!Number.isFinite(baseRateValues[attribute]) || baseRateValues[attribute] <= 0)) {
+          throw new TypeError(`baseRates.${attribute} must be positive and finite`)
+        }
       }
       validateStaticActionFactors(action, baseRateValues)
     }
@@ -57,9 +59,12 @@ function validateStaticActionFactors(action, baseRates) {
     Object.hasOwn(factors, "base_rate") ? "base_rate" : null
 
   if (amountKey && rateKey) {
-    const rate = rateKey === "rate" ? factors.rate : baseRates[action.attribute] * factors.base_rate
-    if (!Number.isFinite(rate) || rate <= 0) {
-      throw new RangeError("rate magnitude must be positive and finite")
+    for (let index = 0; index < action.attributes.length; index += 1) {
+      const rate = rateKey === "rate" ? factorComponent(factors.rate, index) :
+        baseRates[action.attributes[index]] * factorComponent(factors.base_rate, index)
+      if (!Number.isFinite(rate) || rate <= 0) {
+        throw new RangeError("rate magnitude must be positive and finite")
+      }
     }
   }
 }
@@ -87,7 +92,7 @@ export function advanceActionCourse(cursor, currentValues, elapsedMs) {
       const step = cursor.definition.steps[progress.stepIndex]
       let resolvedActions
       try {
-        resolvedActions = step.actions.map(action =>
+        resolvedActions = step.actions.flatMap(action =>
           resolveAction(action, nextValues, cursor.baseRates, cursor.boundaries),
         )
       } catch (error) {
@@ -98,8 +103,13 @@ export function advanceActionCourse(cursor, currentValues, elapsedMs) {
       progress = {...progress, resolvedActions}
 
       const zeroAmountRateActions = resolvedActions.filter(action => action.zeroAmountRate)
-      if (zeroAmountRateActions.length > 0) {
-        if (zeroAmountRateActions.some(action => action.onZero === "end_course")) {
+      const zeroAmountRateGroups = [...new Set(zeroAmountRateActions.map(action => action.group))]
+        .filter(group => resolvedActions
+          .filter(action => action.group === group)
+          .every(action => action.zeroAmountRate))
+      if (zeroAmountRateGroups.length > 0) {
+        if (zeroAmountRateGroups.some(group => resolvedActions
+          .some(action => action.group === group && action.onZero === "end_course"))) {
           progress = {...progress, completed: true}
           return result(cursor, progress, nextValues, zeroRates(nextValues))
         }
@@ -232,7 +242,8 @@ function normalizeStep(step, index) {
   }
 
   const actions = step.actions.map((action, actionIndex) => normalizeAction(action, index, actionIndex))
-  if (new Set(actions.map(action => action.attribute)).size !== actions.length) {
+  const controlledAttributes = actions.flatMap(action => action.attributes)
+  if (new Set(controlledAttributes).size !== controlledAttributes.length) {
     throw new TypeError(`course.steps[${index}] cannot control an attribute more than once`)
   }
   return {actions, completion: step.completion}
@@ -244,7 +255,7 @@ function normalizeAction(action, stepIndex, actionIndex) {
       typeof action.attribute !== "string" || action.attribute.length === 0) {
     throw new TypeError(`${label} must include an attribute name`)
   }
-  const factors = finiteRecord(action.factors, `${label}.factors`)
+  const factors = finiteFactorRecord(action.factors, `${label}.factors`)
   const entries = Object.entries(factors)
   if (entries.length !== 2) throw new TypeError(`${label} must have exactly two factor entries`)
   const categories = entries.map(([key]) => factorCategories[key])
@@ -253,6 +264,22 @@ function normalizeAction(action, stepIndex, actionIndex) {
   }
   if (new Set(categories).size !== 2) {
     throw new TypeError(`${label} must use distinct factor categories`)
+  }
+
+  const attributes = action.attributes ?? [action.attribute]
+  if (!Array.isArray(attributes) || attributes.length === 0 ||
+      attributes.some(attribute => typeof attribute !== "string" || attribute.length === 0) ||
+      new Set(attributes).size !== attributes.length) {
+    throw new TypeError(`${label}.attributes must be a nonempty list of unique attribute names`)
+  }
+  for (const [key, factor] of entries) {
+    if (key === "milliseconds") {
+      if (Array.isArray(factor)) throw new TypeError(`${label}.factors.milliseconds must be scalar`)
+    } else if (Array.isArray(factor) && factor.length !== attributes.length) {
+      throw new TypeError(`${label}.factors.${key} must match the action vector dimensions`)
+    } else if (attributes.length > 1 && !Array.isArray(factor)) {
+      throw new TypeError(`${label}.factors.${key} must be a vector matching the action dimensions`)
+    }
   }
 
   const options = action.options ?? {}
@@ -273,6 +300,7 @@ function normalizeAction(action, stepIndex, actionIndex) {
 
   return {
     attribute: action.attribute,
+    attributes,
     factors,
     onBoundary: options.on_boundary ?? "clamp",
     onZero: options.on_zero ?? "skip_step",
@@ -280,34 +308,41 @@ function normalizeAction(action, stepIndex, actionIndex) {
 }
 
 function resolveAction(action, values, baseRates, boundaries) {
-  const current = values[action.attribute]
   const factors = action.factors
   const amountKey = Object.hasOwn(factors, "add") ? "add" :
     Object.hasOwn(factors, "target") ? "target" : null
   const rateKey = Object.hasOwn(factors, "rate") ? "rate" :
     Object.hasOwn(factors, "base_rate") ? "base_rate" : null
 
-  const amount = amountKey === "add" ? factors.add :
-    amountKey === "target" ? factors.target - current : null
-  const rate = rateKey === "rate" ? factors.rate :
-    rateKey === "base_rate" ? baseRates[action.attribute] * factors.base_rate : null
-  let duration = Object.hasOwn(factors, "milliseconds") ? factors.milliseconds : null
-  const derived = deriveFactors(amount, rate, duration)
-  duration = derived.duration
+  return action.attributes.map((attribute, index) => {
+    const current = values[attribute]
+    const amount = amountKey === "add" ? factorComponent(factors.add, index) :
+      amountKey === "target" ? factorComponent(factors.target, index) - current : null
+    const rate = rateKey === "rate" ? factorComponent(factors.rate, index) :
+      rateKey === "base_rate" ? baseRates[attribute] * factorComponent(factors.base_rate, index) : null
+    let duration = Object.hasOwn(factors, "milliseconds") ? factors.milliseconds : null
+    const derived = deriveFactors(amount, rate, duration)
+    duration = derived.duration
 
-  if (action.onBoundary === "stop_action") {
-    const boundaryMs = timeToBoundary(current, derived.rate, boundaries[action.attribute])
-    if (boundaryMs !== null) duration = Math.min(duration, boundaryMs)
-  }
+    if (action.onBoundary === "stop_action") {
+      const boundaryMs = timeToBoundary(current, derived.rate, boundaries[attribute])
+      if (boundaryMs !== null) duration = Math.min(duration, boundaryMs)
+    }
 
-  const amountRateAction = amount !== null && rate !== null
-  return {
-    attribute: action.attribute,
-    rate: derived.rate,
-    durationMs: duration,
-    onZero: action.onZero,
-    zeroAmountRate: amountRateAction && amount === 0 && derived.duration === 0,
-  }
+    const amountRateAction = amount !== null && rate !== null
+    return {
+      attribute,
+      group: action.attribute,
+      rate: derived.rate,
+      durationMs: duration,
+      onZero: action.onZero,
+      zeroAmountRate: amountRateAction && amount === 0 && derived.duration === 0,
+    }
+  })
+}
+
+function factorComponent(value, index) {
+  return Array.isArray(value) ? value[index] : value
 }
 
 function deriveFactors(amount, rate, duration) {
@@ -344,7 +379,11 @@ function ensurePositiveTime(value) {
 }
 
 function stepDuration(step, actions) {
-  const durations = actions.map(action => action.durationMs)
+  const groups = new Map()
+  for (const action of actions) {
+    groups.set(action.group, Math.max(groups.get(action.group) ?? 0, action.durationMs))
+  }
+  const durations = [...groups.values()]
   return step.completion === "all" ? Math.max(...durations) : Math.min(...durations)
 }
 
@@ -390,6 +429,25 @@ function finiteRecord(value, label) {
   for (const [name, number] of Object.entries(value)) {
     if (!Number.isFinite(number)) throw new TypeError(`${label}.${name} must be finite`)
     result[name] = number
+  }
+  return result
+}
+
+function finiteFactorRecord(value, label) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError(`${label} must be a map of finite numbers or vectors`)
+  }
+  const result = {}
+  for (const [name, factor] of Object.entries(value)) {
+    if (Array.isArray(factor)) {
+      if (!factor.every(Number.isFinite)) {
+        throw new TypeError(`${label}.${name} must contain finite numbers`)
+      }
+      result[name] = factor
+    } else {
+      if (!Number.isFinite(factor)) throw new TypeError(`${label}.${name} must be finite`)
+      result[name] = factor
+    }
   }
   return result
 }

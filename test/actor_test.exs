@@ -17,7 +17,7 @@ defmodule LushView.ActorTest do
               y: %{value: 100, change_rate_base: 180},
               opacity: %{value: 0.8}
             },
-            vectors: [direction: [:x, :y]],
+            vectors: [direction: {:x, :y}],
             reconciliation: :client_responsive
           ]
         ],
@@ -30,7 +30,7 @@ defmodule LushView.ActorTest do
     assert circle.x == 100
     assert circle.opacity == 0.8
     assert circle.__lush__.config.attributes.x.change_rate_base == 180
-    assert circle.__lush__.config.vectors.direction == [:x, :y]
+    assert circle.__lush__.config.vectors.direction == {:x, :y}
     assert circle.__lush__.config.reconciliation == :client_responsive
     assert circle.__lush__.controls.direction_keys.type == :keyboard
     assert socket.assigns.lush.existing_target.position == [4, 5]
@@ -83,7 +83,7 @@ defmodule LushView.ActorTest do
               y: %{value: 80, change_rate_base: 120, boundaries: [40, 260]},
               opacity: %{value: 1.0, boundaries: {0.0, 1.0}}
             },
-            vectors: [direction: [:x, :y]],
+            vectors: [direction: {:x, :y}],
             reconciliation: :client_responsive,
             initial_course: %{
               id: "patrol",
@@ -114,7 +114,7 @@ defmodule LushView.ActorTest do
 
     assert config.actors.circle.attributes.y.boundaries == {40, 260}
     assert config.actors.circle.attributes.opacity.boundaries == {0.0, 1.0}
-    assert config.actors.circle.vectors == %{direction: [:x, :y]}
+    assert config.actors.circle.vectors == %{direction: {:x, :y}}
     assert config.actors.circle.reconciliation == :client_responsive
 
     assert config.actors.circle.initial_course.id == "patrol"
@@ -140,7 +140,7 @@ defmodule LushView.ActorTest do
               y: %{value: 0, change_rate_base: 1},
               opacity: %{value: 1}
             },
-            vectors: [direction: [:x, :y]]
+            vectors: [direction: {:x, :y}]
           ]
         ],
         controls: [
@@ -185,7 +185,7 @@ defmodule LushView.ActorTest do
               y: %{value: 0, change_rate_base: 1},
               opacity: %{value: 1}
             },
-            vectors: [horizontal: [:x], position: [:x, :y], velocity: [:x, :y]]
+            vectors: [horizontal: {:x}, position: {:x, :y}, velocity: {:x, :y}]
           ]
         ],
         controls: [
@@ -225,7 +225,7 @@ defmodule LushView.ActorTest do
       actors: [
         circle: [
           attributes: %{x: %{value: 0, change_rate_base: 1}, y: %{value: 0, change_rate_base: 1}},
-          vectors: [direction: [:x, :y], velocity: [:x, :y]]
+          vectors: [direction: {:x, :y}, velocity: {:x, :y}]
         ]
       ],
       controls: [
@@ -279,7 +279,7 @@ defmodule LushView.ActorTest do
                            x: %{value: 0, change_rate_base: 1},
                            y: %{value: 0, change_rate_base: 1}
                          },
-                         vectors: [direction: [:x, :y]]
+                         vectors: [direction: {:x, :y}]
                        ]
                      ],
                      controls: [
@@ -319,7 +319,7 @@ defmodule LushView.ActorTest do
           x: %{value: 10, change_rate_base: 20, boundaries: {0, 100}},
           y: %{value: 10, change_rate_base: 10, boundaries: {0, 50}}
         },
-        vectors: [position: [:x, :y]]
+        vectors: [position: {:x, :y}]
       ]
     ]
 
@@ -360,7 +360,7 @@ defmodule LushView.ActorTest do
           y: %{value: 10, change_rate_base: 10},
           z: %{value: 0, change_rate_base: 5}
         },
-        vectors: [position: [:x, :y], path: [:x, :y, :z], horizontal: [:x]]
+        vectors: [position: {:x, :y}, path: {:x, :y, :z}, horizontal: {:x}]
       ]
     ]
 
@@ -413,7 +413,7 @@ defmodule LushView.ActorTest do
               direction: %{value: 0, change_rate_base: 1},
               vertical: %{value: 0, change_rate_base: 1}
             },
-            vectors: [direction: [:direction, :vertical]]
+            vectors: [direction: {:direction, :vertical}]
           ]
         ],
         controls: [
@@ -447,9 +447,22 @@ defmodule LushView.ActorTest do
 
   test "vectors must be nonempty, unique, known atom attributes with base change rates" do
     assert_raise ArgumentError,
-                 "actors.circle.vectors.direction: must contain a nonempty list of attributes",
+                 "actors.circle.vectors.direction: must contain a nonempty tuple of attributes",
                  fn ->
-                   Actor.validate!(actors: [circle: [vectors: [direction: []]]])
+                   Actor.validate!(
+                     actors: [
+                       circle: [
+                         attributes: %{x: %{value: 0, change_rate_base: 10}},
+                         vectors: [direction: [:x]]
+                       ]
+                     ]
+                   )
+                 end
+
+    assert_raise ArgumentError,
+                 "actors.circle.vectors.direction: must contain a nonempty tuple of attributes",
+                 fn ->
+                   Actor.validate!(actors: [circle: [vectors: [direction: {}]]])
                  end
 
     assert_raise ArgumentError,
@@ -459,7 +472,7 @@ defmodule LushView.ActorTest do
                      actors: [
                        circle: [
                          attributes: %{x: %{value: 0, change_rate_base: 10}},
-                         vectors: [direction: [:x, :x]]
+                         vectors: [direction: {:x, :x}]
                        ]
                      ]
                    )
@@ -469,14 +482,14 @@ defmodule LushView.ActorTest do
                  "actors.circle.attributes.x.change_rate_base: is required and must be a positive finite number for vector members",
                  fn ->
                    Actor.validate!(
-                     actors: [circle: [attributes: %{x: %{value: 0}}, vectors: [direction: [:x]]]]
+                     actors: [circle: [attributes: %{x: %{value: 0}}, vectors: [direction: {:x}]]]
                    )
                  end
 
     assert_raise ArgumentError,
                  "actors.circle.vectors.direction: references unknown attribute :z",
                  fn ->
-                   Actor.validate!(actors: [circle: [vectors: [direction: [:z]]]])
+                   Actor.validate!(actors: [circle: [vectors: [direction: {:z}]]])
                  end
   end
 
@@ -516,7 +529,7 @@ defmodule LushView.ActorTest do
             x: %{value: 0, change_rate_base: 10},
             y: %{value: 0, change_rate_base: 10}
           },
-          vectors: [direction: [:x, :y]]
+          vectors: [direction: {:x, :y}]
         ]
       ]
     ]

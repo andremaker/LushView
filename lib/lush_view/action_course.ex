@@ -1,6 +1,7 @@
 defmodule LushView.ActionCourse do
   @moduledoc """
-  Describes and samples ordered action courses over named numeric attributes.
+  Describes and samples ordered action courses over numeric attributes and
+  dimension-compatible actor vectors.
 
   Courses contain sequential steps. A step is one action or a group of
   concurrent actions. Each action supplies two factor entries from distinct
@@ -15,7 +16,7 @@ defmodule LushView.ActionCourse do
     milliseconds: :time
   }
 
-  @doc "Builds one declarative action from an attribute and two factor keywords."
+  @doc "Builds one declarative action from an attribute or vector and two factor keywords."
   def action(attribute, factors, options \\ [])
 
   def action(attribute, factors, options)
@@ -65,7 +66,11 @@ defmodule LushView.ActionCourse do
     do: raise(ArgumentError, "step expects a nonempty list of action descriptors")
 
   @doc false
-  def validate_course!(definition, attributes) when is_map(definition) and is_map(attributes) do
+  def validate_course!(definition, attributes, vectors \\ %{})
+
+  def validate_course!(definition, attributes, vectors)
+      when is_map(definition) and is_map(attributes) do
+    vectors = normalize_vector_definitions!(vectors)
     id = value(definition, :id)
     repeat = value(definition, :repeat, true)
     steps = value(definition, :steps)
@@ -78,7 +83,7 @@ defmodule LushView.ActionCourse do
     unless is_list(steps) and steps != [],
       do: raise(ArgumentError, "action course steps must be a nonempty list")
 
-    normalized = Enum.map(steps, &normalize_step!(&1, attributes))
+    normalized = Enum.map(steps, &normalize_step!(&1, attributes, vectors))
 
     %{
       id: id,
@@ -87,13 +92,15 @@ defmodule LushView.ActionCourse do
     }
   end
 
-  def validate_course!(_definition, _attributes),
+  def validate_course!(_definition, _attributes, _vectors),
     do: raise(ArgumentError, "action course must be a map")
 
   @doc false
-  def start_course(definition, attributes, started_at)
+  def start_course(definition, attributes, started_at, vectors \\ %{})
+
+  def start_course(definition, attributes, started_at, vectors)
       when is_map(definition) and is_map(attributes) and is_number(started_at) do
-    course = validate_course!(definition, attributes)
+    course = validate_course!(definition, attributes, vectors)
     origin = Map.new(attributes, fn {name, config} -> {name, config.value} end)
 
     boundaries =
@@ -128,7 +135,8 @@ defmodule LushView.ActionCourse do
     error in ArgumentError -> {:error, error.message}
   end
 
-  def start_course(_definition, _attributes, _started_at), do: {:error, "invalid action course"}
+  def start_course(_definition, _attributes, _started_at, _vectors),
+    do: {:error, "invalid action course"}
 
   @doc false
   def sample_course(
@@ -233,12 +241,7 @@ defmodule LushView.ActionCourse do
             run_steps(rest, values, remaining, course)
 
           nil ->
-            durations = Enum.map(resolved, & &1.duration_ms)
-
-            step_duration =
-              if step.completion == :all,
-                do: Enum.max(durations),
-                else: Enum.min(durations)
+            step_duration = step_duration(step, resolved)
 
             if step_duration == 0 do
               run_steps(rest, values, remaining, course)
@@ -266,8 +269,11 @@ defmodule LushView.ActionCourse do
         end
 
       case resolution do
-        {:ok, resolved_action} -> {:cont, {:ok, [resolved_action | resolved]}}
-        {:error, reason} -> {:halt, {:error, reason}}
+        {:ok, resolved_actions} ->
+          {:cont, {:ok, Enum.reverse(resolved_actions) ++ resolved}}
+
+        {:error, reason} ->
+          {:halt, {:error, reason}}
       end
     end)
     |> case do
@@ -332,6 +338,7 @@ defmodule LushView.ActionCourse do
         next_elapsed_ms,
         course
       )
+
     progress = %{progress | step_elapsed_ms: next_elapsed_ms, zero_duration_steps: 0}
 
     if next_elapsed_ms >= duration do
@@ -375,17 +382,35 @@ defmodule LushView.ActionCourse do
   end
 
   defp step_duration(step, actions) do
-    durations = Enum.map(actions, & &1.duration_ms)
+    durations =
+      actions
+      |> Enum.group_by(& &1.group)
+      |> Enum.map(fn {_group, components} ->
+        Enum.max_by(components, & &1.duration_ms).duration_ms
+      end)
+
     if step.completion == :all, do: Enum.max(durations), else: Enum.min(durations)
   end
 
   defp zero_action_policy(actions) do
-    zeroed_actions = Enum.filter(actions, &(&1.amount == 0 and &1.duration_ms == 0))
+    zeroed_groups =
+      actions
+      |> Enum.group_by(& &1.group)
+      |> Enum.filter(fn {_group, components} ->
+        Enum.all?(components, &(&1.amount == 0 and &1.duration_ms == 0))
+      end)
 
     cond do
-      Enum.any?(zeroed_actions, &(&1.on_zero == :end_course)) -> :end_course
-      zeroed_actions != [] -> :skip_step
-      true -> nil
+      Enum.any?(zeroed_groups, fn {_group, components} ->
+        Enum.any?(components, &(&1.on_zero == :end_course))
+      end) ->
+        :end_course
+
+      zeroed_groups != [] ->
+        :skip_step
+
+      true ->
+        nil
     end
   end
 
@@ -406,53 +431,72 @@ defmodule LushView.ActionCourse do
   end
 
   defp resolve_action(action, values, course) do
-    attribute = action.attribute
-    current = Map.fetch!(values, attribute)
     factors = Map.new(action.factors)
-    amount_key = Enum.find([:add, :target], &Map.has_key?(factors, &1))
-    rate_key = Enum.find([:rate, :base_rate], &Map.has_key?(factors, &1))
 
-    amount =
-      case amount_key do
-        :add -> Map.fetch!(factors, :add)
-        :target -> Map.fetch!(factors, :target) - current
-        nil -> nil
+    action.attributes
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {attribute, index}, {:ok, resolved} ->
+      current = Map.fetch!(values, attribute)
+      amount_key = Enum.find([:add, :target], &Map.has_key?(factors, &1))
+      rate_key = Enum.find([:rate, :base_rate], &Map.has_key?(factors, &1))
+
+      amount =
+        case amount_key do
+          :add -> factor_component(Map.fetch!(factors, :add), index)
+          :target -> factor_component(Map.fetch!(factors, :target), index) - current
+          nil -> nil
+        end
+
+      rate =
+        case rate_key do
+          :rate ->
+            factor_component(Map.fetch!(factors, :rate), index)
+
+          :base_rate ->
+            Map.fetch!(course.base_rates, attribute) *
+              factor_component(Map.fetch!(factors, :base_rate), index)
+
+          nil ->
+            nil
+        end
+
+      duration = Map.get(factors, :milliseconds)
+
+      case derive_factors(amount, rate, duration) do
+        {:ok, {amount, rate, duration}} ->
+          boundary_policy = Keyword.get(action.options, :on_boundary, :clamp)
+          bounds = Map.get(course.boundaries, attribute)
+
+          boundary_time =
+            if boundary_policy == :stop_action,
+              do: time_to_boundary(current, rate, bounds)
+
+          duration = if is_number(boundary_time), do: min(duration, boundary_time), else: duration
+
+          resolved_action = %{
+            attribute: attribute,
+            group: action.attribute,
+            amount: amount,
+            rate: rate,
+            duration_ms: duration,
+            boundary_policy: boundary_policy,
+            on_zero: Keyword.get(action.options, :on_zero, :skip_step)
+          }
+
+          {:cont, {:ok, [resolved_action | resolved]}}
+
+        {:error, reason} ->
+          {:halt, {:error, reason}}
       end
-
-    rate =
-      case rate_key do
-        :rate -> Map.fetch!(factors, :rate)
-        :base_rate -> Map.fetch!(course.base_rates, attribute) * Map.fetch!(factors, :base_rate)
-        nil -> nil
-      end
-
-    duration = Map.get(factors, :milliseconds)
-
-    case derive_factors(amount, rate, duration) do
-      {:ok, {amount, rate, duration}} ->
-        boundary_policy = Keyword.get(action.options, :on_boundary, :clamp)
-        bounds = Map.get(course.boundaries, attribute)
-
-        boundary_time =
-          if boundary_policy == :stop_action,
-            do: time_to_boundary(current, rate, bounds)
-
-        duration = if is_number(boundary_time), do: min(duration, boundary_time), else: duration
-
-        {:ok,
-         %{
-           attribute: attribute,
-           amount: amount,
-           rate: rate,
-           duration_ms: duration,
-           boundary_policy: boundary_policy,
-           on_zero: Keyword.get(action.options, :on_zero, :skip_step)
-         }}
-
-      {:error, reason} ->
-        {:error, reason}
+    end)
+    |> case do
+      {:ok, resolved} -> {:ok, Enum.reverse(resolved)}
+      error -> error
     end
   end
+
+  defp factor_component(value, _index) when is_number(value), do: value
+  defp factor_component(values, index) when is_list(values), do: Enum.at(values, index)
 
   defp derive_factors(amount, _rate, duration) when not is_nil(amount) and not is_nil(duration) do
     if finite?(amount) and finite_positive?(duration) do
@@ -480,10 +524,18 @@ defmodule LushView.ActionCourse do
 
   defp derive_factors(amount, rate, nil) when not is_nil(amount) and not is_nil(rate) do
     cond do
-      not finite?(amount) -> {:error, "amount must be finite"}
-      not finite?(rate) -> {:error, "rate magnitude must be finite"}
-      rate <= 0 -> {:error, "rate magnitude must be positive"}
-      amount == 0 -> {:ok, {0, 0, 0}}
+      not finite?(amount) ->
+        {:error, "amount must be finite"}
+
+      not finite?(rate) ->
+        {:error, "rate magnitude must be finite"}
+
+      rate <= 0 ->
+        {:error, "rate magnitude must be positive"}
+
+      amount == 0 ->
+        {:ok, {0, 0, 0}}
+
       true ->
         signed_rate = if amount < 0, do: -rate, else: rate
         duration = abs(amount / rate) * 1000
@@ -552,60 +604,83 @@ defmodule LushView.ActionCourse do
 
   defp normalize_step!(
          %{__lush_step__: true, actions: actions, completion: completion},
-         attributes
+         attributes,
+         vectors
        ) do
-    normalized = Enum.map(actions, &normalize_action!(&1, attributes))
+    normalized = Enum.map(actions, &normalize_action!(&1, attributes, vectors))
     ensure_distinct_attributes!(normalized)
     %{actions: normalized, completion: completion}
   end
 
-  defp normalize_step!(%{actions: actions, completion: completion}, attributes)
+  defp normalize_step!(%{actions: actions, completion: completion}, attributes, vectors)
        when is_list(actions) and completion in [:all, :any] do
-    normalized = Enum.map(actions, &normalize_action!(&1, attributes))
+    normalized = Enum.map(actions, &normalize_action!(&1, attributes, vectors))
     ensure_distinct_attributes!(normalized)
     %{actions: normalized, completion: completion}
   end
 
-  defp normalize_step!(action, attributes) do
-    normalized = normalize_action!(action, attributes)
+  defp normalize_step!(action, attributes, vectors) do
+    normalized = normalize_action!(action, attributes, vectors)
     %{actions: [normalized], completion: :all}
   end
 
   defp normalize_action!(
          %{__lush_action__: true, attribute: name, factors: factors, options: options},
-         attributes
+         attributes,
+         vectors
        ) do
-    config =
-      Map.get(attributes, name) ||
-        raise ArgumentError, "action references unknown attribute #{inspect(name)}"
+    vector_factor? =
+      Enum.any?(factors, fn {key, value} -> key != :milliseconds and is_tuple(value) end)
 
-    if Enum.any?(factors, fn {key, _} -> key == :base_rate end) and
-         not (is_number(Map.get(config, :change_rate_base)) and
-                Map.get(config, :change_rate_base) > 0) do
-      raise ArgumentError,
-            "action using base_rate requires a positive change_rate_base for #{inspect(name)}"
-    end
+    {attribute_names, vector_action?} =
+      cond do
+        vector_factor? and is_list(Map.get(vectors, name)) and Map.get(vectors, name) != [] ->
+          {Map.fetch!(vectors, name), true}
+
+        vector_factor? ->
+          raise ArgumentError, "vector action factors require a named actor vector"
+
+        Map.has_key?(attributes, name) ->
+          {[name], false}
+
+        is_list(Map.get(vectors, name)) and Map.get(vectors, name) != [] ->
+          {Map.fetch!(vectors, name), true}
+
+        true ->
+          raise ArgumentError, "action references unknown attribute #{inspect(name)}"
+      end
+
+    configs = Enum.map(attribute_names, &Map.fetch!(attributes, &1))
 
     validate_factors!(factors)
     validate_action_options!(options)
-    Enum.each(factors, fn {_key, value} -> ensure_finite!(value, "action factor") end)
-    validate_rate_magnitude!(name, factors, config)
-    %{attribute: name, factors: factors, options: options}
+    validate_factor_shapes!(name, factors, length(attribute_names), vector_action?)
+    Enum.each(factors, fn {key, value} -> ensure_factor_finite!(key, value) end)
+
+    factors = normalize_factor_vectors(factors)
+    validate_required_base_rates!(name, factors, configs)
+    validate_rate_magnitude!(name, factors, configs)
+    %{attribute: name, attributes: attribute_names, factors: factors, options: options}
   end
 
-  defp normalize_action!(%{attribute: name, factors: factors, options: options}, attributes)
+  defp normalize_action!(
+         %{attribute: name, factors: factors, options: options},
+         attributes,
+         vectors
+       )
        when is_list(factors) and is_list(options) do
     normalize_action!(
       %{__lush_action__: true, attribute: name, factors: factors, options: options},
-      attributes
+      attributes,
+      vectors
     )
   end
 
-  defp normalize_action!(_action, _attributes),
+  defp normalize_action!(_action, _attributes, _vectors),
     do: raise(ArgumentError, "course steps must contain action descriptors")
 
   defp ensure_distinct_attributes!(actions) do
-    names = Enum.map(actions, & &1.attribute)
+    names = Enum.flat_map(actions, & &1.attributes)
 
     if length(names) != length(Enum.uniq(names)),
       do: raise(ArgumentError, "concurrent actions cannot control the same attribute")
@@ -645,23 +720,107 @@ defmodule LushView.ActionCourse do
       do: raise(ArgumentError, "an action must specify two different factor categories")
   end
 
-  defp validate_rate_magnitude!(attribute, factors, config) do
+  defp validate_rate_magnitude!(attribute, factors, configs) do
     amount_key = Enum.find([:add, :target], &Keyword.has_key?(factors, &1))
     rate_key = Enum.find([:rate, :base_rate], &Keyword.has_key?(factors, &1))
 
     if amount_key && rate_key do
-      magnitude =
-        case rate_key do
-          :rate -> Keyword.fetch!(factors, :rate)
-          :base_rate -> Map.fetch!(config, :change_rate_base) * Keyword.fetch!(factors, :base_rate)
-        end
+      Enum.with_index(configs)
+      |> Enum.each(fn {config, index} ->
+        magnitude =
+          case rate_key do
+            :rate ->
+              factor_component(Keyword.fetch!(factors, :rate), index)
 
-      unless finite?(magnitude) and magnitude > 0 do
-        raise ArgumentError,
-              "rate magnitude must be finite and positive for action on #{inspect(attribute)}"
-      end
+            :base_rate ->
+              Map.fetch!(config, :change_rate_base) *
+                factor_component(Keyword.fetch!(factors, :base_rate), index)
+          end
+
+        unless finite?(magnitude) and magnitude > 0 do
+          raise ArgumentError,
+                "rate magnitude must be finite and positive for action on #{inspect(attribute)}"
+        end
+      end)
     end
   end
+
+  defp validate_required_base_rates!(attribute, factors, configs) do
+    if Keyword.has_key?(factors, :base_rate) do
+      Enum.each(configs, fn config ->
+        unless is_number(Map.get(config, :change_rate_base)) and
+                 Map.get(config, :change_rate_base) > 0 do
+          raise ArgumentError,
+                "action using base_rate requires a positive change_rate_base for #{inspect(attribute)}"
+        end
+      end)
+    end
+  end
+
+  defp validate_factor_shapes!(name, factors, dimensions, vector_action?) do
+    Enum.each(factors, fn
+      {:milliseconds, value} when is_number(value) ->
+        :ok
+
+      {:milliseconds, _value} ->
+        raise ArgumentError, "milliseconds must be a scalar number"
+
+      {key, value} when key in [:add, :target, :rate, :base_rate] and vector_action? ->
+        unless is_tuple(value) and tuple_size(value) == dimensions do
+          raise ArgumentError,
+                "#{key} vector for #{inspect(name)} must be a tuple with #{dimensions} dimensions"
+        end
+
+      {key, value} when key in [:add, :target, :rate, :base_rate] ->
+        if is_list(value) or is_tuple(value),
+          do: raise(ArgumentError, "#{key} vector requires an action targeting an actor vector")
+    end)
+  end
+
+  defp ensure_factor_finite!(key, value)
+       when key in [:add, :target, :rate, :base_rate] and is_tuple(value) do
+    value |> Tuple.to_list() |> Enum.each(&ensure_finite!(&1, "action factor"))
+  end
+
+  defp ensure_factor_finite!(_key, value), do: ensure_finite!(value, "action factor")
+
+  defp normalize_factor_vectors(factors) do
+    Enum.map(factors, fn
+      {key, value} when key in [:add, :target, :rate, :base_rate] and is_tuple(value) ->
+        {key, Tuple.to_list(value)}
+
+      pair ->
+        pair
+    end)
+  end
+
+  defp normalize_vector_definitions!(vectors) when is_map(vectors) do
+    Map.new(vectors, fn {name, members} -> {name, normalize_vector_members!(name, members)} end)
+  end
+
+  defp normalize_vector_definitions!(vectors) when is_list(vectors) do
+    unless Keyword.keyword?(vectors),
+      do: raise(ArgumentError, "vectors must be a keyword list or map")
+
+    reject_duplicate_keys!(vectors, "vectors")
+    Map.new(vectors, fn {name, members} -> {name, normalize_vector_members!(name, members)} end)
+  end
+
+  defp normalize_vector_definitions!(_vectors),
+    do: raise(ArgumentError, "vectors must be a keyword list or map")
+
+  defp normalize_vector_members!(_name, members) when is_tuple(members) do
+    members = Tuple.to_list(members)
+
+    if members == [], do: raise(ArgumentError, "actor vectors must be nonempty")
+    members
+  end
+
+  defp normalize_vector_members!(_name, members) when is_list(members) and members != [],
+    do: members
+
+  defp normalize_vector_members!(name, _members),
+    do: raise(ArgumentError, "vector #{inspect(name)} must be a nonempty tuple of attributes")
 
   defp reject_unknown_options!(options, allowed, label) do
     case Enum.find(Keyword.keys(options), &(&1 not in allowed)) do
@@ -689,6 +848,7 @@ defmodule LushView.ActionCourse do
   defp action_json(action),
     do: %{
       "attribute" => Atom.to_string(action.attribute),
+      "attributes" => Enum.map(action.attributes, &Atom.to_string/1),
       "factors" => Map.new(action.factors),
       "options" => Map.new(action.options)
     }

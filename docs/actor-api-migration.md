@@ -19,7 +19,7 @@ lush(socket,
         opacity: %{value: 1.0, boundaries: {0.0, 1.0}}
       },
       vectors: [
-        direction: [:x, :y]
+        direction: {:x, :y}
       ],
       reconciliation: :client_responsive
     ]
@@ -52,9 +52,10 @@ separate component contract described below.
 - Boundaries belong to attributes and apply to all controls and courses that
   change them. Support integer ranges and numeric endpoint pairs, including
   floating-point values.
-- Vectors are nonempty named groups of distinct actor attributes. A vector can
-  be reused by multiple controls or server behaviors. Attribute and vector
-  names occupy separate namespaces.
+- Declare vectors as keyword names mapped to nonempty tuples of distinct actor
+  attributes, such as `vectors: [position: {:x, :y}]`. A vector can be reused
+  by multiple controls or server behaviors. Attribute and vector names occupy
+  separate namespaces.
 - A vector input is a fraction map keyed by its member attributes. Missing
   members have fraction zero. Controls bound to the same vector add their
   fraction maps first; normalize the combined vector only when its magnitude
@@ -116,6 +117,26 @@ must belong to distinct categories among amount, rate, and time; the third
 category is derived. Amount can be an additive change or a target
 value, rate can be a fixed value or multiplier of `change_rate_base`, and time
 uses milliseconds. The factor pairing defines direction consistently:
+
+An action may target an attribute or a named actor vector. For vector actions,
+`add`, `target`, `rate`, and `base_rate` take ordered tuples whose size must
+match the target vector's number of dimensions; each dimension is applied to
+the corresponding vector member. A vector of factors can therefore be reused
+with any actor vector of the same dimension count. `milliseconds` remains one
+scalar duration shared by all dimensions. When amount and rate derive duration,
+each dimension derives its own duration; the vector action completes when all
+of its dimensions complete. A step's `:all` or `:any` completion applies to
+whole actions, including vector actions, rather than individual dimensions.
+For amount-plus-rate vector actions, a zero amount in one dimension holds that
+dimension still; `on_zero` applies when the entire vector action is a zero
+amount/rate no-op.
+
+For example, with `vectors: [position: {:x, :y}]`, this moves both coordinates
+by the specified amounts over 500 ms:
+
+```elixir
+ActionCourse.action(:position, add: {40, -20}, milliseconds: 500)
+```
 
 - Amount with rate treats `rate` or the resolved `base_rate` as a positive
   magnitude. The signed amount determines direction; zero or negative rate

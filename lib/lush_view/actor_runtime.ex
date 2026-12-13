@@ -394,7 +394,12 @@ defmodule LushView.ActorRuntime do
 
             definition ->
               course =
-                case ActionCourse.start_course(definition, actor_config.attributes, sampled_at) do
+                case ActionCourse.start_course(
+                       definition,
+                       actor_config.attributes,
+                       sampled_at,
+                       actor_config.vectors
+                     ) do
                   {:ok, course} ->
                     course
 
@@ -425,7 +430,10 @@ defmodule LushView.ActorRuntime do
          %{
            name: actor_name,
            attributes: attributes,
-           vectors: actor_config.vectors,
+           vectors:
+             Map.new(actor_config.vectors, fn {name, dimensions} ->
+               {name, Tuple.to_list(dimensions)}
+             end),
            targets: %{},
            target_change_rates: %{},
            target_sampled_at: nil,
@@ -735,7 +743,7 @@ defmodule LushView.ActorRuntime do
             {name, Map.merge(state, %{value: Map.fetch!(origin, name)})}
           end)
 
-        case ActionCourse.start_course(definition, course_attributes, now_ms) do
+        case ActionCourse.start_course(definition, course_attributes, now_ms, actor_state.vectors) do
           {:ok, course} ->
             actor_state = %{
               projected_actor

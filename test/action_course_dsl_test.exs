@@ -265,6 +265,143 @@ defmodule LushView.ActionCourseDslTest do
     assert sample.change_rates.x == -4
   end
 
+  test "vector amount and rate factors map by dimension across actor vectors" do
+    attributes = %{
+      x: %{value: 0},
+      y: %{value: 0},
+      u: %{value: 10},
+      v: %{value: 20},
+      p: %{value: 0},
+      q: %{value: 0},
+      m: %{value: 0, change_rate_base: 20},
+      n: %{value: 0, change_rate_base: 80}
+    }
+
+    vectors = [
+      position: {:x, :y},
+      offset: {:u, :v},
+      goal: {:p, :q},
+      scaled: {:m, :n}
+    ]
+
+    definition = %{
+      id: "vector-factors",
+      repeat: false,
+      steps: [
+        ActionCourse.step([
+          ActionCourse.action(:position, add: {40, -20}, milliseconds: 500),
+          ActionCourse.action(:offset, rate: {10, -20}, milliseconds: 1_000),
+          ActionCourse.action(:goal, target: {20, -10}, rate: {10, 5}),
+          ActionCourse.action(:scaled, base_rate: {0.5, 0.25}, milliseconds: 1_000)
+        ])
+      ]
+    }
+
+    assert {:ok, course} = ActionCourse.start_course(definition, attributes, 0, vectors)
+
+    assert get_in(ActionCourse.course_to_json_map(course), [
+             "steps",
+             Access.at(0),
+             "actions",
+             Access.at(0),
+             "factors",
+             :add
+           ]) ==
+             [40, -20]
+
+    sample = ActionCourse.sample_course(course, 250)
+
+    assert sample.values == %{
+             x: 20.0,
+             y: -10.0,
+             u: 12.5,
+             v: 15.0,
+             p: 2.5,
+             q: -1.25,
+             m: 2.5,
+             n: 5.0
+           }
+
+    assert sample.change_rates == %{
+             x: 80.0,
+             y: -40.0,
+             u: 10,
+             v: -20,
+             p: 10,
+             q: -5,
+             m: 10,
+             n: 20
+           }
+  end
+
+  test "vector amount and rate derive independent dimension times without ending early" do
+    attributes = %{x: %{value: 0}, y: %{value: 0}}
+    vectors = [position: {:x, :y}]
+
+    definition = %{
+      id: "vector-derived-times",
+      repeat: false,
+      steps: [ActionCourse.action(:position, add: {10, 20}, rate: {10, 5})]
+    }
+
+    assert {:ok, course} = ActionCourse.start_course(definition, attributes, 0, vectors)
+    halfway = ActionCourse.sample_course(course, 1_000)
+
+    assert halfway.values == %{x: 10.0, y: 5.0}
+    assert halfway.change_rates == %{x: 0, y: 5}
+    refute halfway.completed?
+
+    finished = ActionCourse.sample_course(course, 4_000)
+    assert finished.values == %{x: 10.0, y: 20.0}
+    assert finished.completed?
+  end
+
+  test "vector factor dimensions must match the target actor vector" do
+    attributes = %{x: %{value: 0}, y: %{value: 0}}
+    vectors = [position: {:x, :y}]
+
+    definition = %{
+      id: "wrong-vector-dimensions",
+      steps: [ActionCourse.action(:position, add: {10}, milliseconds: 500)]
+    }
+
+    assert {:error, "add vector for :position must be a tuple with 2 dimensions"} =
+             ActionCourse.start_course(definition, attributes, 0, vectors)
+
+    list_definition = %{
+      id: "list-vector-factor",
+      steps: [ActionCourse.action(:position, add: [10, 20], milliseconds: 500)]
+    }
+
+    assert {:error, "add vector for :position must be a tuple with 2 dimensions"} =
+             ActionCourse.start_course(list_definition, attributes, 0, vectors)
+  end
+
+  test "any completion waits for one whole vector action or one scalar action" do
+    attributes = %{x: %{value: 0}, y: %{value: 0}, z: %{value: 0}}
+    vectors = [position: {:x, :y}]
+
+    definition = %{
+      id: "vector-any-completion",
+      repeat: false,
+      steps: [
+        ActionCourse.step(
+          [
+            ActionCourse.action(:position, add: {10, 20}, rate: {10, 10}),
+            ActionCourse.action(:z, add: 15, milliseconds: 1_500)
+          ],
+          completion: :any
+        )
+      ]
+    }
+
+    assert {:ok, course} = ActionCourse.start_course(definition, attributes, 0, vectors)
+    sample = ActionCourse.sample_course(course, 1_500)
+
+    assert sample.values == %{x: 10.0, y: 15.0, z: 15.0}
+    assert sample.completed?
+  end
+
   test "amount plus time derives a negative rate from a negative amount" do
     attributes = %{x: %{value: 20}}
 

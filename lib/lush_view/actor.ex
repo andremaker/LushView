@@ -59,7 +59,7 @@ defmodule LushView.Actor do
       Map.put(
         normalized,
         :initial_course,
-        ActionCourse.validate_course!(initial_course, attributes)
+        ActionCourse.validate_course!(initial_course, attributes, vectors)
       )
     end
   end
@@ -107,17 +107,19 @@ defmodule LushView.Actor do
       if name == @reserved_actor, do: fail!(path, "name is reserved: :__lush__")
       if Map.has_key?(normalized, name), do: fail!(path, "duplicate vector name #{inspect(name)}")
 
-      unless is_list(members) and members != [],
-        do: fail!(path, "must contain a nonempty list of attributes")
+      unless is_tuple(members) and tuple_size(members) > 0,
+        do: fail!(path, "must contain a nonempty tuple of attributes")
 
-      Enum.each(members, &validate_name!(&1, "#{path} member"))
+      member_names = Tuple.to_list(members)
 
-      case Enum.find(members, fn member -> Enum.count(members, &(&1 == member)) > 1 end) do
+      Enum.each(member_names, &validate_name!(&1, "#{path} member"))
+
+      case Enum.find(member_names, fn member -> Enum.count(member_names, &(&1 == member)) > 1 end) do
         nil -> :ok
         duplicate -> fail!(path, "contains duplicate vector member #{inspect(duplicate)}")
       end
 
-      Enum.each(members, fn member ->
+      Enum.each(member_names, fn member ->
         definition =
           Map.get(attributes, member) ||
             fail!(path, "references unknown attribute #{inspect(member)}")
@@ -193,7 +195,7 @@ defmodule LushView.Actor do
     case binding do
       {actor, :vector, vector} ->
         members = actors |> Map.fetch!(actor) |> Map.fetch!(:vectors) |> Map.fetch!(vector)
-        unless length(members) == 2, do: mouse_vector_binding_error!(path)
+        unless tuple_size(members) == 2, do: mouse_vector_binding_error!(path)
 
       _other ->
         mouse_vector_binding_error!(path)
@@ -227,7 +229,7 @@ defmodule LushView.Actor do
     compatible_vectors =
       Enum.filter(inputs, fn
         {actor, :vector, vector} ->
-          length(Map.fetch!(Map.fetch!(actors, actor).vectors, vector)) == 2
+          tuple_size(Map.fetch!(Map.fetch!(actors, actor).vectors, vector)) == 2
 
         _other ->
           false
@@ -253,7 +255,8 @@ defmodule LushView.Actor do
       Map.get(actors, actor) ||
         fail!("#{path}.courses", "references unknown actor #{inspect(actor)}")
 
-    {actor, ActionCourse.validate_course!(definition, actor_config.attributes)}
+    {actor,
+     ActionCourse.validate_course!(definition, actor_config.attributes, actor_config.vectors)}
   end
 
   defp normalize_trigger_course!(_course, _actors, path),
@@ -272,7 +275,7 @@ defmodule LushView.Actor do
 
     compatible_vectors =
       Enum.filter(vector_inputs, fn {actor, :vector, vector} ->
-        length(Map.fetch!(Map.fetch!(actors, actor).vectors, vector)) == 2
+        tuple_size(Map.fetch!(Map.fetch!(actors, actor).vectors, vector)) == 2
       end)
 
     case compatible_vectors do
@@ -352,7 +355,7 @@ defmodule LushView.Actor do
     matching_vectors =
       Enum.filter(inputs, fn
         {actor, :vector, vector} ->
-          dimension in Map.fetch!(Map.fetch!(actors, actor).vectors, vector)
+          dimension in Tuple.to_list(Map.fetch!(Map.fetch!(actors, actor).vectors, vector))
 
         _other ->
           false
