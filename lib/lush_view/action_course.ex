@@ -102,22 +102,28 @@ defmodule LushView.ActionCourse do
     base_rates =
       Map.new(attributes, fn {name, config} -> {name, Map.get(config, :change_rate_base)} end)
 
-    {:ok,
-     Map.merge(course, %{
-       origin: origin,
-       boundaries: boundaries,
-       base_rates: base_rates,
-       started_at: started_at,
-       progress: %{
-         sampled_at: started_at,
-         step_index: 0,
-         step_elapsed_ms: 0,
-         resolved_actions: nil,
-         cycle: 0,
-         zero_duration_steps: 0,
-         completed?: false
-       }
-     })}
+    course =
+      Map.merge(course, %{
+        origin: origin,
+        boundaries: boundaries,
+        base_rates: base_rates,
+        started_at: started_at,
+        progress: %{
+          sampled_at: started_at,
+          step_index: 0,
+          step_elapsed_ms: 0,
+          resolved_actions: nil,
+          cycle: 0,
+          zero_duration_steps: 0,
+          completed?: false,
+          invalid_reason: nil
+        }
+      })
+
+    case sample_course(course, started_at) do
+      %{invalid_reason: reason} -> {:error, reason}
+      _valid_sample -> {:ok, course}
+    end
   rescue
     error in ArgumentError -> {:error, error.message}
   end
@@ -135,8 +141,11 @@ defmodule LushView.ActionCourse do
     if repeat do
       sample_repeating_cycle(steps, origin, elapsed_ms, elapsed_ms, course)
     else
-      {values, rates, _remaining, completed?} = run_steps(steps, origin, elapsed_ms, course)
+      {values, rates, _remaining, completed?, invalid_reason} =
+        run_steps(steps, origin, elapsed_ms, course)
+
       %{values: values, change_rates: rates, completed?: completed?}
+      |> maybe_put_invalid_reason(invalid_reason)
     end
   end
 
@@ -155,12 +164,14 @@ defmodule LushView.ActionCourse do
     progress = %{progress | sampled_at: effective_now}
     course = Map.put(course, :progress, progress)
 
-    %{
+    result = %{
       values: values,
       change_rates: change_rates,
       completed?: progress.completed?,
       course: course
     }
+
+    maybe_put_invalid_reason(result, Map.get(progress, :invalid_reason))
   end
 
   def advance_course(_course, _current_values, _now_ms),
@@ -178,9 +189,17 @@ defmodule LushView.ActionCourse do
   end
 
   defp sample_repeating_cycle(steps, values, remaining, previous_remaining, course) do
-    {next_values, rates, remaining, finished?} = run_steps(steps, values, remaining, course)
+    {next_values, rates, remaining, finished?, invalid_reason} =
+      run_steps(steps, values, remaining, course)
 
     cond do
+      remaining == :end_course ->
+        %{values: next_values, change_rates: zero_rates(next_values), completed?: true}
+
+      not is_nil(invalid_reason) ->
+        %{values: next_values, change_rates: zero_rates(next_values), completed?: true}
+        |> Map.put(:invalid_reason, invalid_reason)
+
       not finished? ->
         %{values: next_values, change_rates: rates, completed?: false}
 
@@ -198,24 +217,62 @@ defmodule LushView.ActionCourse do
   end
 
   defp run_steps([], values, remaining, _course),
-    do: {values, zero_rates(values), remaining, true}
+    do: {values, zero_rates(values), remaining, true, nil}
 
   defp run_steps([step | rest], values, remaining, course) do
-    resolved = Enum.map(step.actions, &resolve_action!(&1, values, course))
-    durations = Enum.map(resolved, & &1.duration_ms)
-    step_duration = if step.completion == :all, do: Enum.max(durations), else: Enum.min(durations)
+    case resolve_actions(step.actions, values, course) do
+      {:error, reason} ->
+        {values, zero_rates(values), remaining, true, reason}
 
-    if step_duration == 0 do
-      run_steps(rest, values, remaining, course)
-    else
-      elapsed = min(remaining, step_duration)
-      {next_values, rates} = sample_actions(resolved, values, elapsed, course)
+      {:ok, resolved} ->
+        case zero_action_policy(resolved) do
+          :end_course ->
+            {values, zero_rates(values), :end_course, true, nil}
 
-      if remaining < step_duration do
-        {next_values, rates, 0, false}
-      else
-        run_steps(rest, next_values, remaining - step_duration, course)
+          :skip_step ->
+            run_steps(rest, values, remaining, course)
+
+          nil ->
+            durations = Enum.map(resolved, & &1.duration_ms)
+
+            step_duration =
+              if step.completion == :all,
+                do: Enum.max(durations),
+                else: Enum.min(durations)
+
+            if step_duration == 0 do
+              run_steps(rest, values, remaining, course)
+            else
+              elapsed = min(remaining, step_duration)
+              {next_values, rates} = sample_actions(resolved, values, elapsed, course)
+
+              if remaining < step_duration do
+                {next_values, rates, 0, false, nil}
+              else
+                run_steps(rest, next_values, remaining - step_duration, course)
+              end
+            end
+        end
+    end
+  end
+
+  defp resolve_actions(actions, values, course) do
+    Enum.reduce_while(actions, {:ok, []}, fn action, {:ok, resolved} ->
+      resolution =
+        try do
+          resolve_action(action, values, course)
+        rescue
+          ArithmeticError -> {:error, "action factor resolution overflowed finite numeric range"}
+        end
+
+      case resolution do
+        {:ok, resolved_action} -> {:cont, {:ok, [resolved_action | resolved]}}
+        {:error, reason} -> {:halt, {:error, reason}}
       end
+    end)
+    |> case do
+      {:ok, resolved} -> {:ok, Enum.reverse(resolved)}
+      error -> error
     end
   end
 
@@ -226,15 +283,33 @@ defmodule LushView.ActionCourse do
 
       is_nil(progress.resolved_actions) ->
         step = Enum.at(course.steps, progress.step_index)
-        resolved = Enum.map(step.actions, &resolve_action!(&1, values, course))
-        duration = step_duration(step, resolved)
-        progress = Map.put(progress, :resolved_actions, resolved)
 
-        if duration == 0 do
-          progress = Map.update!(progress, :zero_duration_steps, &(&1 + 1))
-          finish_progress_step(course, values, remaining_ms, progress)
-        else
-          advance_progress_step(course, values, remaining_ms, progress, duration)
+        case resolve_actions(step.actions, values, course) do
+          {:error, reason} ->
+            progress = %{progress | completed?: true, invalid_reason: reason}
+            {values, zero_rates(values), progress}
+
+          {:ok, resolved} ->
+            duration = step_duration(step, resolved)
+
+            case zero_action_policy(resolved) do
+              :end_course ->
+                {values, zero_rates(values), %{progress | completed?: true}}
+
+              :skip_step ->
+                progress = Map.update!(progress, :zero_duration_steps, &(&1 + 1))
+                finish_progress_step(course, values, remaining_ms, progress)
+
+              nil ->
+                progress = Map.put(progress, :resolved_actions, resolved)
+
+                if duration == 0 do
+                  progress = Map.update!(progress, :zero_duration_steps, &(&1 + 1))
+                  finish_progress_step(course, values, remaining_ms, progress)
+                else
+                  advance_progress_step(course, values, remaining_ms, progress, duration)
+                end
+            end
         end
 
       true ->
@@ -304,6 +379,16 @@ defmodule LushView.ActionCourse do
     if step.completion == :all, do: Enum.max(durations), else: Enum.min(durations)
   end
 
+  defp zero_action_policy(actions) do
+    zeroed_actions = Enum.filter(actions, &(&1.amount == 0 and &1.duration_ms == 0))
+
+    cond do
+      Enum.any?(zeroed_actions, &(&1.on_zero == :end_course)) -> :end_course
+      zeroed_actions != [] -> :skip_step
+      true -> nil
+    end
+  end
+
   defp advance_resolved_actions(actions, values, elapsed_before, elapsed_after, course) do
     Enum.reduce(actions, {values, zero_rates(values)}, fn action, {next_values, rates} ->
       attribute = action.attribute
@@ -311,7 +396,7 @@ defmodule LushView.ActionCourse do
       action_elapsed_before = min(elapsed_before, action.duration_ms)
       action_elapsed_after = min(elapsed_after, action.duration_ms)
       action_elapsed = max(action_elapsed_after - action_elapsed_before, 0)
-      projected = value + action.rate * action_elapsed / 1000
+      projected = value + action.rate * (action_elapsed / 1000)
       bounds = Map.get(course.boundaries, attribute)
       {value, rate} = constrain(projected, action.rate, bounds)
       rate = if elapsed_after >= action.duration_ms, do: 0, else: rate
@@ -320,7 +405,7 @@ defmodule LushView.ActionCourse do
     end)
   end
 
-  defp resolve_action!(action, values, course) do
+  defp resolve_action(action, values, course) do
     attribute = action.attribute
     current = Map.fetch!(values, attribute)
     factors = Map.new(action.factors)
@@ -343,58 +428,100 @@ defmodule LushView.ActionCourse do
 
     duration = Map.get(factors, :milliseconds)
 
-    {amount, rate, duration} = derive_factors(amount, rate, duration)
-    boundary_policy = Keyword.get(action.options, :on_boundary, :clamp)
-    bounds = Map.get(course.boundaries, attribute)
+    case derive_factors(amount, rate, duration) do
+      {:ok, {amount, rate, duration}} ->
+        boundary_policy = Keyword.get(action.options, :on_boundary, :clamp)
+        bounds = Map.get(course.boundaries, attribute)
 
-    boundary_time =
-      if boundary_policy == :stop_action,
-        do: time_to_boundary(current, rate, bounds)
+        boundary_time =
+          if boundary_policy == :stop_action,
+            do: time_to_boundary(current, rate, bounds)
 
-    duration = if is_number(boundary_time), do: min(duration, boundary_time), else: duration
+        duration = if is_number(boundary_time), do: min(duration, boundary_time), else: duration
 
-    %{
-      attribute: attribute,
-      amount: amount,
-      rate: rate,
-      duration_ms: duration,
-      boundary_policy: boundary_policy
-    }
+        {:ok,
+         %{
+           attribute: attribute,
+           amount: amount,
+           rate: rate,
+           duration_ms: duration,
+           boundary_policy: boundary_policy,
+           on_zero: Keyword.get(action.options, :on_zero, :skip_step)
+         }}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   defp derive_factors(amount, _rate, duration) when not is_nil(amount) and not is_nil(duration) do
-    ensure_finite!(amount, "amount")
-    ensure_positive_time!(duration)
-    {amount, amount * 1000 / duration, duration}
+    if finite?(amount) and finite_positive?(duration) do
+      rate = amount / duration * 1000
+
+      if finite?(rate),
+        do: {:ok, {amount, rate, duration}},
+        else: {:error, "derived rate must be finite"}
+    else
+      {:error, factor_value_error(amount, duration)}
+    end
   end
 
   defp derive_factors(_amount, rate, duration) when not is_nil(rate) and not is_nil(duration) do
-    ensure_finite!(rate, "rate")
-    ensure_positive_time!(duration)
-    {rate * duration / 1000, rate, duration}
+    if finite?(rate) and finite_positive?(duration) do
+      amount = rate * (duration / 1000)
+
+      if finite?(amount),
+        do: {:ok, {amount, rate, duration}},
+        else: {:error, "derived amount must be finite"}
+    else
+      {:error, factor_value_error(rate, duration)}
+    end
   end
 
   defp derive_factors(amount, rate, nil) when not is_nil(amount) and not is_nil(rate) do
-    ensure_finite!(amount, "amount")
-    ensure_finite!(rate, "rate")
-
     cond do
-      amount == 0 -> {0, rate, 0}
-      rate == 0 -> raise ArgumentError, "nonzero amount cannot be completed at a zero rate"
-      amount * rate < 0 -> raise ArgumentError, "amount and rate must have matching directions"
-      true -> {amount, rate, abs(amount / rate) * 1000}
+      not finite?(amount) -> {:error, "amount must be finite"}
+      not finite?(rate) -> {:error, "rate magnitude must be finite"}
+      rate <= 0 -> {:error, "rate magnitude must be positive"}
+      amount == 0 -> {:ok, {0, 0, 0}}
+      true ->
+        signed_rate = if amount < 0, do: -rate, else: rate
+        duration = abs(amount / rate) * 1000
+
+        if finite_positive?(duration),
+          do: {:ok, {amount, signed_rate, duration}},
+          else: {:error, "derived duration must be finite and positive"}
     end
   end
 
   defp derive_factors(_amount, _rate, _duration),
-    do: raise(ArgumentError, "action must supply two distinct factor categories")
+    do: {:error, "action must supply two distinct factor categories"}
+
+  defp finite?(value) when is_number(value),
+    do: value == value and abs(value) <= 1.7976931348623157e308
+
+  defp finite?(_value), do: false
+
+  defp finite_positive?(value), do: finite?(value) and value > 0
+
+  defp factor_value_error(value, _duration) when not is_number(value),
+    do: "action factor must be numeric"
+
+  defp factor_value_error(value, duration) do
+    cond do
+      not finite?(value) -> "action factor must be finite"
+      not finite?(duration) -> "milliseconds must be finite"
+      duration <= 0 -> "milliseconds must be positive"
+      true -> "action factor is invalid"
+    end
+  end
 
   defp sample_actions(actions, values, elapsed_ms, course) do
     Enum.reduce(actions, {values, zero_rates(values)}, fn action, {next_values, rates} ->
       name = action.attribute
       start = Map.fetch!(values, name)
       elapsed = min(elapsed_ms, action.duration_ms)
-      projected = start + action.rate * elapsed / 1000
+      projected = start + action.rate * (elapsed / 1000)
       bounds = Map.get(course.boundaries, name)
       {value, rate} = constrain(projected, action.rate, bounds)
       rate = if elapsed >= action.duration_ms, do: 0, else: rate
@@ -462,6 +589,7 @@ defmodule LushView.ActionCourse do
     validate_factors!(factors)
     validate_action_options!(options)
     Enum.each(factors, fn {_key, value} -> ensure_finite!(value, "action factor") end)
+    validate_rate_magnitude!(name, factors, config)
     %{attribute: name, factors: factors, options: options}
   end
 
@@ -484,11 +612,15 @@ defmodule LushView.ActionCourse do
   end
 
   defp validate_action_options!(options) do
-    reject_unknown_options!(options, [:on_boundary], "action options")
+    reject_unknown_options!(options, [:on_boundary, :on_zero], "action options")
     policy = Keyword.get(options, :on_boundary, :clamp)
+    zero_policy = Keyword.get(options, :on_zero, :skip_step)
 
     unless policy in [:clamp, :stop_action],
       do: raise(ArgumentError, "on_boundary must be :clamp or :stop_action")
+
+    unless zero_policy in [:skip_step, :end_course],
+      do: raise(ArgumentError, "on_zero must be :skip_step or :end_course")
   end
 
   defp validate_factors!(factors) do
@@ -511,6 +643,24 @@ defmodule LushView.ActionCourse do
 
     if length(Enum.uniq(categories)) != 2,
       do: raise(ArgumentError, "an action must specify two different factor categories")
+  end
+
+  defp validate_rate_magnitude!(attribute, factors, config) do
+    amount_key = Enum.find([:add, :target], &Keyword.has_key?(factors, &1))
+    rate_key = Enum.find([:rate, :base_rate], &Keyword.has_key?(factors, &1))
+
+    if amount_key && rate_key do
+      magnitude =
+        case rate_key do
+          :rate -> Keyword.fetch!(factors, :rate)
+          :base_rate -> Map.fetch!(config, :change_rate_base) * Keyword.fetch!(factors, :base_rate)
+        end
+
+      unless finite?(magnitude) and magnitude > 0 do
+        raise ArgumentError,
+              "rate magnitude must be finite and positive for action on #{inspect(attribute)}"
+      end
+    end
   end
 
   defp reject_unknown_options!(options, allowed, label) do
@@ -545,14 +695,11 @@ defmodule LushView.ActionCourse do
 
   defp zero_rates(values), do: Map.new(values, fn {name, _} -> {name, 0} end)
   defp string_keys(map), do: Map.new(map, fn {key, value} -> {Atom.to_string(key), value} end)
+  defp maybe_put_invalid_reason(result, nil), do: result
+  defp maybe_put_invalid_reason(result, reason), do: Map.put(result, :invalid_reason, reason)
 
   defp value(map, key, default \\ nil),
     do: Map.get(map, key, Map.get(map, Atom.to_string(key), default))
-
-  defp ensure_positive_time!(value) do
-    ensure_finite!(value, "milliseconds")
-    if value <= 0, do: raise(ArgumentError, "milliseconds must be positive")
-  end
 
   defp ensure_finite!(value, name) when is_number(value) do
     if not (value == value and abs(value) <= 1.7976931348623157e308),

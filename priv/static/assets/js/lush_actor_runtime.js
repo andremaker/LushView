@@ -1,3 +1,5 @@
+import {advanceActionCourse, startActionCourse} from "./lush_action_course.js"
+
 /** Advance named scalar attributes without reading or writing a renderer. */
 export function advanceAttributes({values, changeRates = {}, boundaries = {}, elapsedMs = 0} = {}) {
   const attributeValues = finiteRecord(values, "values")
@@ -73,28 +75,111 @@ export function createActorRuntime({
   let localSampledAtMs = sampledAtMs
   let lastServerSampleAtMs = null
   let lastServerSample = null
+  let actionCourseCursor = null
+  let actionCourseId = null
+  let actionCourseStartedAt = null
+  let actionCourseElapsedMs = 0
+  let actionCourseActive = false
 
   function snapshot() {
-    return {
+    const sampled = {
       values: Object.fromEntries(Object.entries(currentValues)),
       changeRates: Object.fromEntries(Object.entries(currentRates)),
       sampledAtMs: localSampledAtMs,
+      courseActive: actionCourseActive,
+      courseId: actionCourseId,
     }
+
+    return sampled
+  }
+
+  function advanceCourseBy(elapsedMs) {
+    if (!actionCourseCursor || !actionCourseActive) return snapshot()
+    const advanced = advanceActionCourse(actionCourseCursor, currentValues, Math.max(0, elapsedMs))
+    actionCourseCursor = advanced.cursor
+    currentValues = advanced.values
+    currentRates = advanced.changeRates
+    actionCourseElapsedMs += Math.max(0, elapsedMs)
+    actionCourseActive = !advanced.completed
+    return snapshot()
   }
 
   function sample(nowMs) {
     if (!Number.isFinite(nowMs)) throw new TypeError("sample time must be a finite number")
     if (nowMs < localSampledAtMs) return snapshot()
 
-    const advanced = advanceAttributes({
-      values: currentValues,
-      changeRates: currentRates,
-      boundaries: attributeBounds,
-      elapsedMs: nowMs - localSampledAtMs,
-    })
-    currentValues = advanced.values
-    currentRates = advanced.changeRates
+    const elapsedMs = nowMs - localSampledAtMs
+    if (actionCourseCursor && actionCourseActive) {
+      advanceCourseBy(elapsedMs)
+    } else {
+      const advanced = advanceAttributes({
+        values: currentValues,
+        changeRates: currentRates,
+        boundaries: attributeBounds,
+        elapsedMs,
+      })
+      currentValues = advanced.values
+      currentRates = advanced.changeRates
+    }
     localSampledAtMs = nowMs
+    return snapshot()
+  }
+
+  function courseIdentity(course) {
+    return course && typeof course.id === "string" && course.id.length > 0
+      ? course.id
+      : null
+  }
+
+  function courseElapsedAt(course, clientNowMs, serverMinusClientMs, serverSampledAtMs) {
+    const serverNowMs = serverMinusClientMs === null
+      ? serverSampledAtMs
+      : clientNowMs + serverMinusClientMs
+    return Math.max(0, serverNowMs - course.started_at)
+  }
+
+  function installCourse(course, baseRates, boundaries, elapsedMs) {
+    if (course === null) {
+      actionCourseCursor = null
+      actionCourseId = null
+      actionCourseStartedAt = null
+      actionCourseElapsedMs = 0
+      actionCourseActive = false
+      currentRates = Object.fromEntries(Object.keys(currentValues).map(attribute => [attribute, 0]))
+      return null
+    }
+
+    const identity = courseIdentity(course)
+    if (identity === null || !Number.isFinite(course.started_at)) {
+      throw new TypeError("course must include a nonempty string id and finite started_at")
+    }
+    const cursor = startActionCourse(course, {baseRates, boundaries})
+    const origin = finiteRecord(course.origin, "course.origin")
+    assertSameAttributes(currentValues, origin, "course.origin")
+    const initial = advanceActionCourse(cursor, origin, elapsedMs)
+    actionCourseCursor = initial.cursor
+    actionCourseId = identity
+    actionCourseStartedAt = course.started_at
+    actionCourseElapsedMs = Math.max(0, elapsedMs)
+    currentValues = initial.values
+    currentRates = initial.changeRates
+    actionCourseActive = !initial.completed
+    return initial
+  }
+
+  function catchUpCourse(elapsedMs) {
+    const gap = Math.max(0, elapsedMs - actionCourseElapsedMs)
+    if (gap > 0 && actionCourseCursor && actionCourseActive) advanceCourseBy(gap)
+  }
+
+  function setServerClockOffset(serverMinusClientMs, nowMs) {
+    if (serverMinusClientMs !== null && !Number.isFinite(serverMinusClientMs)) {
+      throw new TypeError("serverMinusClientMs must be finite or null")
+    }
+    sample(nowMs)
+    if (serverMinusClientMs !== null && actionCourseCursor && actionCourseActive) {
+      catchUpCourse(Math.max(0, nowMs + serverMinusClientMs - actionCourseStartedAt))
+    }
     return snapshot()
   }
 
@@ -116,6 +201,9 @@ export function createActorRuntime({
     serverMinusClientMs = null,
     threshold,
     reconcile = true,
+    course,
+    baseRates = {},
+    boundaries = attributeBounds,
   } = {}) {
     if (!serverSample || typeof serverSample !== "object" || Array.isArray(serverSample)) {
       throw new TypeError("serverSample must be a map")
@@ -141,10 +229,26 @@ export function createActorRuntime({
       }
     }
 
-    const clientState = sample(clientNowMs)
+    const previouslySampled = sample(clientNowMs)
     const incomingValues = finiteRecord(serverSample.values, "serverSample.values")
     assertSameAttributes(currentValues, incomingValues, "serverSample.values")
     const incomingRates = completeRates(incomingValues, serverSample.change_rates ?? {})
+    let clientState = previouslySampled
+
+    if (course !== undefined) {
+      const identity = courseIdentity(course)
+      if (identity !== actionCourseId) {
+        const elapsedMs = course === null
+          ? 0
+          : courseElapsedAt(course, clientNowMs, serverMinusClientMs, serverSample.sampled_at_ms)
+        installCourse(course, baseRates, boundaries, elapsedMs)
+        clientState = snapshot()
+      } else if (identity !== null && serverMinusClientMs !== null) {
+        catchUpCourse(courseElapsedAt(course, clientNowMs, serverMinusClientMs, serverSample.sampled_at_ms))
+        clientState = snapshot()
+      }
+    }
+
     const projectedServer = advanceAttributes({
       values: incomingValues,
       changeRates: incomingRates,
@@ -172,7 +276,7 @@ export function createActorRuntime({
 
     currentValues = Object.fromEntries(Object.entries(clientState.values).map(([attribute, value]) =>
       [attribute, snappedAttributes.has(attribute) ? projectedServer.values[attribute] : value]))
-    currentRates = Object.fromEntries(Object.entries(clientState.changeRates))
+    if (!actionCourseCursor) currentRates = Object.fromEntries(Object.entries(clientState.changeRates))
 
     if (snappedAttributes.size) {
       const bounded = advanceAttributes({
@@ -191,6 +295,7 @@ export function createActorRuntime({
       sampled_at_ms: serverSample.sampled_at_ms,
       values: incomingValues,
       change_rates: incomingRates,
+      course: course ?? null,
     }
 
     return {
@@ -206,7 +311,7 @@ export function createActorRuntime({
     return lastServerSample === null ? null : copyServerSample(lastServerSample)
   }
 
-  return {sample, setChangeRates, receive, latestServerSample}
+  return {sample, setChangeRates, receive, latestServerSample, setServerClockOffset}
 }
 
 /** Attach named actor runtimes to pushed LiveView samples without a DOM dependency. */
@@ -243,6 +348,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       vectors: vectorRecord(config.vectors ?? {}, finiteRecord(config.values ?? config.initialValues, "actor config values")),
       controls: controlRecord(config.controls ?? {}, actor),
       contributions: new Map(),
+      courseId: null,
     }
     actors.set(actor, entry)
     return runtime
@@ -262,6 +368,19 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     }
     if (!Number.isFinite(clientNowMs)) throw new TypeError("clientNowMs must be a finite number")
     const entry = actors.get(actor)
+    if (entry?.courseId && snapshot.course?.id === entry.courseId) {
+      if (snapshot.controls !== undefined) entry.controls = controlRecord(snapshot.controls, actor)
+      if (snapshot.control_inputs !== undefined) {
+        entry.contributions = contributionRecord(snapshot.control_inputs, entry)
+      }
+      return {
+        accepted: false,
+        ignoredCourseSnapshot: true,
+        initial: false,
+        state: entry.runtime.sample(clientNowMs),
+        serverSample: entry.runtime.latestServerSample(),
+      }
+    }
     const reconciliation = snapshot.reconciliation ?? entry?.reconciliation ?? null
     const thresholdValue = threshold ?? thresholdForActor?.(actor, snapshot) ??
       reconciliationThresholds(snapshot, reconciliation, entry?.changeRateBases)
@@ -303,18 +422,22 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       serverMinusClientMs,
       threshold: thresholdValue,
       reconcile: isClientResponsive,
+      course: snapshot.course ?? null,
+      baseRates: optionalFiniteRecord(snapshot.change_rate_bases ?? activeEntry.changeRateBases, "change_rate_bases"),
+      boundaries: snapshot.boundaries ?? {},
     })
     activeEntry.reconciliation = reconciliation
 
     const enriched = {...result, initial}
     if (result.accepted) {
+      activeEntry.courseId = snapshot.course?.id ?? null
       activeEntry.attributes = Object.keys(snapshot.values)
       if (snapshot.controls !== undefined) activeEntry.controls = controlRecord(snapshot.controls, actor)
       if (snapshot.vectors !== undefined) {
         activeEntry.vectors = vectorRecord(snapshot.vectors, finiteRecord(snapshot.values, "actor snapshot values"))
       }
       if (snapshot.change_rate_bases !== undefined) {
-        activeEntry.changeRateBases = finiteRecord(snapshot.change_rate_bases, "change_rate_bases")
+        activeEntry.changeRateBases = optionalFiniteRecord(snapshot.change_rate_bases, "change_rate_bases")
       }
       if (snapshot.control_inputs !== undefined) {
         activeEntry.contributions = contributionRecord(snapshot.control_inputs, activeEntry)
@@ -382,6 +505,22 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     return {accepted: true, state}
   }
 
+  function setServerClockOffset(serverMinusClientMs, clientNowMs = performance.now()) {
+    if (serverMinusClientMs !== null && !Number.isFinite(serverMinusClientMs)) {
+      throw new TypeError("serverMinusClientMs must be finite or null")
+    }
+    if (!Number.isFinite(clientNowMs)) throw new TypeError("clientNowMs must be finite")
+    const states = []
+    for (const [actor, entry] of actors) {
+      const state = entry.runtime.setServerClockOffset(serverMinusClientMs, clientNowMs)
+      states.push({actor, state})
+      if (typeof onState === "function") {
+        onState(actor, state, {accepted: true, clockSynchronized: true})
+      }
+    }
+    return states
+  }
+
   function latestServerSample(actor) {
     return actors.get(actor)?.runtime.latestServerSample() ?? null
   }
@@ -390,7 +529,17 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     return [...actors.keys()]
   }
 
-  return {attachActor, receiveSnapshot, getState, getControls, getVectors, applyControlInput, latestServerSample, listActors}
+  return {
+    attachActor,
+    receiveSnapshot,
+    getState,
+    getControls,
+    getVectors,
+    applyControlInput,
+    setServerClockOffset,
+    latestServerSample,
+    listActors,
+  }
 }
 
 function controlRecord(value, ownerActor) {
@@ -547,6 +696,20 @@ function finiteRecord(value, label) {
   return Object.fromEntries(entries)
 }
 
+function optionalFiniteRecord(value, label) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError(`${label} must be a map of finite numbers`)
+  }
+
+  const entries = Object.entries(value).filter(([, number]) => number !== null)
+  for (const [name, number] of entries) {
+    if (!Number.isFinite(number)) {
+      throw new TypeError(`${label}.${name} must be finite or null`)
+    }
+  }
+  return Object.fromEntries(entries)
+}
+
 function boundaryRecord(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError("boundaries must be a map of numeric endpoint pairs")
@@ -650,7 +813,7 @@ function reconciliationThresholds(snapshot, reconciliation, configuredBases = {}
 
   const values = finiteRecord(snapshot.values, "actor snapshot values")
   const vectors = vectorRecord(snapshot.vectors ?? {}, values)
-  const bases = finiteRecord(snapshot.change_rate_bases ?? configuredBases, "change_rate_bases")
+  const bases = optionalFiniteRecord(snapshot.change_rate_bases ?? configuredBases, "change_rate_bases")
   const thresholds = []
   for (const [vector, members] of Object.entries(vectors)) {
     const memberBases = members.map(attribute => bases[attribute])

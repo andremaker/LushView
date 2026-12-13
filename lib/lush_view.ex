@@ -130,10 +130,21 @@ defmodule LushView do
                 "actor binding mapping must be a map from actor attributes to DOM attributes"
       end
 
-    bindings =
-      Map.new(mapping, fn {actor_attribute, dom_attribute} ->
+    normalized_mapping =
+      Enum.map(mapping, fn {actor_attribute, dom_attribute} ->
         actor_attribute = normalize_actor_attribute!(actor_attribute, actor_attributes)
         dom_attribute = normalize_dom_attribute!(dom_attribute)
+        {actor_attribute, dom_attribute}
+      end)
+
+    actor_attribute_names = Enum.map(normalized_mapping, &elem(&1, 0))
+
+    if length(actor_attribute_names) != MapSet.size(MapSet.new(actor_attribute_names)) do
+      raise ArgumentError, "actor binding mapping contains duplicate actor attributes"
+    end
+
+    bindings =
+      Map.new(normalized_mapping, fn {actor_attribute, dom_attribute} ->
         {Atom.to_string(actor_attribute), dom_attribute}
       end)
 

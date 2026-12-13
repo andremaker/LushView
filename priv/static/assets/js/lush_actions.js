@@ -204,11 +204,18 @@ export function createLushActionsHook({
         actorSnapshotSeen = true
         if (!clockSyncStarted) syncClock()
 
+        const clientNowMs = performance.now()
         const result = actorAdapter.receiveSnapshot(snapshot, {
-          clientNowMs: performance.now(),
+          clientNowMs,
           serverMinusClientMs: estimatedServerMinusClientMs,
           ...(actorSnapThreshold === undefined ? {} : {threshold: actorSnapThreshold}),
         })
+
+        if (result.ignoredCourseSnapshot) {
+          actorRenderer.render(snapshot.actor, clientNowMs)
+          updateKeyboardAvailability()
+          return
+        }
 
         if (result.accepted && providedActorAdapter && typeof onActorState === "function") {
           onActorState(snapshot.actor, result.state, result)
@@ -426,6 +433,8 @@ export function createLushActionsHook({
                 const best = measurements.reduce((a, b) => a.rtt <= b.rtt ? a : b)
                 estimatedServerMinusClientMs = best.offset
                 setServerClockOffset(best.offset, clockScope)
+                actorAdapter.setServerClockOffset?.(best.offset, receivedAt)
+                actorRenderer.refresh(receivedAt)
                 estimatedOneWayMs = best.rtt / 2
               }
             })

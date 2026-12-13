@@ -115,16 +115,38 @@ group. Each action supplies exactly two factor entries, and their identities
 must belong to distinct categories among amount, rate, and time; the third
 category is derived. Amount can be an additive change or a target
 value, rate can be a fixed value or multiplier of `change_rate_base`, and time
-uses milliseconds. A target is interpreted from the attribute value when its
-action starts. At the end of the last step, `repeat: true` starts step 1 again
-from the attributes' current values; otherwise the course holds the final
-values.
+uses milliseconds. The factor pairing defines direction consistently:
+
+- Amount with rate treats `rate` or the resolved `base_rate` as a positive
+  magnitude. The signed amount determines direction; zero or negative rate
+  magnitudes are invalid. A zero amount resolves to zero effective rate and
+  zero duration.
+- Rate with time preserves the declared signed rate and derives the amount.
+- Amount with time derives a signed rate from the signed amount.
+
+All actions are checked when a course is installed for statically knowable
+rate magnitudes and required base rates. Invalid amount/rate magnitudes and
+missing base rates reject installation even when they occur in a later step. A
+later step can still fail when a factor depends on the value at that step's start;
+for example, subtracting opposite finite extremes can overflow while resolving
+a target. In that case, the course completes at its current values, reports an
+`invalidReason`, and zeros its rates instead of throwing during frame
+advancement.
+
+A target is interpreted from the attribute value when its action starts. At the
+end of the last step, `repeat: true` starts step 1 again from the attributes'
+current values; otherwise the course holds the final values.
 
 `step(actions, completion: :all | :any)` determines when the next step starts.
 Actions still in progress are cancelled when the step advances. `on_boundary`
 is an action option: `:clamp` (the default) continues the timeline while the
 value is constrained, and `:stop_action` ends that action when the boundary
 blocks it.
+`on_zero: :skip_step | :end_course` applies only when an amount+rate action
+resolves to zero amount and zero duration. It defaults to `:skip_step`, which
+cancels the concurrent group and advances to the next step; `:end_course` ends
+the course immediately and takes precedence within a group. Explicit timed
+no-ops are unaffected by `on_zero`.
 
 The server can replace a course with `LushView.set_action_course/3`. A
 replacement starts at the actor's current logical attribute values at the
@@ -178,16 +200,71 @@ instead of adding framework state to rendered DOM elements.
 
 ### Renderer binding contract
 
-Keep actor declarations renderer-independent. Put renderer mappings on the
-rendered component instance, where the element type and visual meaning are
-known. `LushView.actor_bindings/2` identifies the actor and maps each named
-actor attribute to an element attribute. It supports server rendered initial
-values and routes browser actor values to the same bindings without
-application-supplied `onActorState` DOM callbacks.
+Keep actor declarations renderer-independent. The rendered component owns the
+mapping because it knows the element type and visual meaning. Its root element
+uses `LushView.actor_bindings/2`, which emits `data-lush-actor` and a
+`data-lush-bindings` map from actor attribute names to DOM attribute names.
+Omitting the mapping binds each actor attribute to a DOM attribute with the same
+name. The mapping is one-to-one, contains only attributes declared on that
+actor, and a component element binds exactly one actor. The mapped DOM
+attributes must be present in the server-rendered element with values from the
+actor assign; these values provide the initial presentation before the hook
+mounts.
 
-The library renderer presents local updates through `requestAnimationFrame`
-and preserves the current presentation value during LiveView patches. Multiple
-bound elements share the actor's logical runtime and receive the same values.
+The mounted LiveView hook finds bound elements within its own LiveView root.
+Actor names are scoped to that view, so another view can use the same actor
+name without sharing state. For each binding, the renderer reads the actor's
+current logical presentation from the browser actor runtime and writes its
+finite numeric value as a DOM attribute string. The DOM is output only: a
+rendered attribute never feeds back into actor state. Multiple elements bound
+to the same actor receive the same values; unmapped elements and attributes are
+left alone. An application callback such as `onActorState` is not required for
+rendering.
+
+On an accepted server sample or local control update, render the affected actor
+immediately, then use `requestAnimationFrame` while any mapped actor attribute
+has a nonzero current rate. Each frame samples the logical actor runtime at
+that frame's time, applies the mapped values, and stops scheduling when its
+mapped rates are all zero. A disconnected or removed element is ignored. On a
+LiveView patch, preserve the current presentation for bindings whose actor and
+mapping are unchanged, then refresh the renderer after the patch. If the actor
+or mapping changes, render the newly bound actor state instead of carrying the
+old presentation across. Destroying the LiveView hook cancels pending frames
+and removes that view's public actor state.
+
+### Browser action-course execution contract
+
+The browser executes the serialized `course` in an actor snapshot; it does not
+wait for another server sample to move through the course. The wire definition
+contains `id`, `started_at`, `origin`, `repeat`, and the ordered `steps`,
+including each action's factor entries, options, and each step's completion
+policy. It uses the same milliseconds, named attributes, factor derivation,
+target-at-action-start rule, boundaries, and step completion semantics as the
+server runtime.
+
+When a course first arrives or its `id` changes, the browser installs that
+definition and initializes its cursor from the course origin. The course `id`
+is its identity; the producer must assign a new ID whenever the behavior
+changes. Repeated snapshots with the same course ID are redundant: the browser
+ignores their values and rates and does not reconcile them. The server should
+not publish a LiveView patch for timer-only progress within an unchanged
+course. It may sample its own cursor lazily when server code needs current
+values, and publishes a new snapshot when the course or actor state changes.
+Using the server clock estimate when available, the browser catches the course
+up to its current time immediately, then advances from its latest logical
+values and saved step cursor on each animation frame.
+Before a clock estimate is available, it begins from the course phase at the
+snapshot's server sample time and keeps rendering; later clock estimates can
+advance it to the current server time.
+
+Repeated snapshots with the same course ID do not reach reconciliation.
+Installing a new course replaces the old cursor immediately; course identity
+alone does not snap actor values. The configured reconciliation policy decides
+whether that changed-course sample preserves or corrects the client's current
+values. After a correction, the browser keeps the course cursor, resolved
+action factors, and elapsed step time, and continues the active action from the
+corrected values. When no course is active, the browser advances actor values
+from the latest sampled change rates as before.
 
 ## Migration and verification
 
@@ -203,11 +280,11 @@ bound elements share the actor's logical runtime and receive the same values.
    Implemented: steps contain one or concurrent actions, two distinct factor
    categories derive the third, replacement courses start from current logical values,
    and action boundary policy controls how blocked progress completes. Active
-   course metadata is published with actor samples. Browser rendering of those
-   courses remains future work.
-6. Implement the library-owned renderer binding described above, including
-   server-rendered initial values, browser presentation, animation-frame
-   updates, and LiveView patch preservation.
+   course metadata is published with actor samples.
+6. Implement the library-owned renderer and browser course execution described
+   above: server-rendered initial values, view-scoped bindings, local multi-step
+   course execution, animation-frame presentation, LiveView patch preservation,
+   reconciliation, rebinding, and hook teardown.
 7. Migrate the keyboard and cyclic demos to the new declarations and remove
    their obsolete target-specific configuration.
 8. Test configuration failures, server/browser calculation parity, boundaries,

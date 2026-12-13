@@ -61,7 +61,13 @@ for (const fixture of fixtures.cases) {
 }
 
 const advancing = createActorRuntime({values: {x: 0}, changeRates: {x: 2}, sampledAtMs: 1000})
-assert.deepEqual(advancing.sample(1500), {values: {x: 1}, changeRates: {x: 2}, sampledAtMs: 1500},
+assert.deepEqual(advancing.sample(1500), {
+  values: {x: 1},
+  changeRates: {x: 2},
+  sampledAtMs: 1500,
+  courseActive: false,
+  courseId: null,
+},
   "runtime samples its owned named values without a renderer")
 
 const currentSample = advancing.receive({sampled_at_ms: 1000, values: {x: 1}, change_rates: {x: 2}}, {

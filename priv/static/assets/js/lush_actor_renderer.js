@@ -15,9 +15,15 @@ export function createActorRenderer({root, getActorState} = {}) {
     return element?.closest?.("[data-phx-session], [data-phx-main]") ?? null
   }
 
+  function boundElements() {
+    const elements = root.matches?.("[data-lush-actor]") ? [root] : []
+    elements.push(...root.querySelectorAll("[data-lush-actor]"))
+    return [...new Set(elements)]
+  }
+
   function elementsFor(actor) {
     const rootOwner = viewOwner(root)
-    return [...root.querySelectorAll("[data-lush-actor]")].filter(element =>
+    return boundElements().filter(element =>
       element?.isConnected !== false &&
       (!root.contains || root.contains(element)) &&
       viewOwner(element) === rootOwner &&
@@ -31,21 +37,27 @@ export function createActorRenderer({root, getActorState} = {}) {
     const state = getActorState(actor, nowMs)
     if (!state) return false
 
+    let movingBinding = false
+    let hasMappedBinding = false
+
     for (const element of elements) {
       const bindings = parseBindings(element)
       for (const [actorAttribute, domAttribute] of Object.entries(bindings)) {
         const value = state.values?.[actorAttribute]
-        if (!Number.isFinite(value)) continue
         const current = element.getAttribute(domAttribute)
-        if (current === null) continue
+        if (!Number.isFinite(value) || current === null) continue
+        hasMappedBinding = true
         const rendered = String(value)
         if (current !== rendered) {
           element.setAttribute(domAttribute, rendered)
         }
+
+        const rate = state.changeRates?.[actorAttribute]
+        if (Number.isFinite(rate) && rate !== 0) movingBinding = true
       }
     }
 
-    return Object.values(state.changeRates || {}).some(rate => Number.isFinite(rate) && rate !== 0)
+    return movingBinding || (hasMappedBinding && state.courseActive === true)
   }
 
   function schedule() {
@@ -75,7 +87,7 @@ export function createActorRenderer({root, getActorState} = {}) {
   function refresh(nowMs = performance.now()) {
     if (destroyed || !Number.isFinite(nowMs)) return false
     const actors = new Set(activeActors)
-    for (const element of root.querySelectorAll("[data-lush-actor]")) {
+    for (const element of boundElements()) {
       if (element?.isConnected === false) continue
       const actor = element.getAttribute("data-lush-actor")
       if (actor) actors.add(actor)

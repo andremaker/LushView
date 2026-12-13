@@ -139,11 +139,19 @@ defmodule LushView.ActorRuntime do
               {nil, attributes, false}
 
             definition ->
-              {:ok, course} =
-                ActionCourse.start_course(definition, actor_config.attributes, sampled_at)
+              course =
+                case ActionCourse.start_course(definition, actor_config.attributes, sampled_at) do
+                  {:ok, course} ->
+                    course
+
+                  {:error, reason} ->
+                    raise ArgumentError,
+                          "invalid initial action course for actor #{inspect(actor_name)}: #{reason}"
+                end
 
               values = Map.new(attributes, fn {name, state} -> {name, state.value} end)
-              sample = ActionCourse.advance_course(course, values, sampled_at)
+              sample = advance_action_course_safely(course, values, sampled_at)
+              invalid? = not is_nil(Map.get(sample, :invalid_reason))
 
               attributes =
                 Map.new(attributes, fn {name, state} ->
@@ -155,7 +163,8 @@ defmodule LushView.ActorRuntime do
                    }}
                 end)
 
-              {sample.course, attributes, sample.completed?}
+              {if(invalid?, do: nil, else: sample.course), attributes,
+               sample.completed? or invalid?}
           end
 
         {actor_name,
@@ -239,7 +248,7 @@ defmodule LushView.ActorRuntime do
           {:error, reason, socket}
 
         {:ok, rates} ->
-          socket = advance(socket, now_ms, false)
+          socket = advance_actor(socket, actor_name, now_ms)
           runtime = runtime(socket)
           actor_state = get_in(runtime, [@actors_key, actor_name])
           actor_state = apply_control_rates(actor_state, rates)
@@ -455,20 +464,23 @@ defmodule LushView.ActorRuntime do
     actor_state = get_in(runtime(socket), [@actors_key, actor_name])
 
     case actor_state do
-      %{attributes: attributes} ->
+      %{attributes: _attributes} ->
         {projected_actor, _values} = advance_actor_attributes(actor_state, now_ms)
         origin = Map.new(projected_actor.attributes, fn {name, state} -> {name, state.value} end)
 
         course_attributes =
-          Map.new(attributes, fn {name, state} ->
+          Map.new(projected_actor.attributes, fn {name, state} ->
             {name, Map.merge(state, %{value: Map.fetch!(origin, name)})}
           end)
 
         case ActionCourse.start_course(definition, course_attributes, now_ms) do
           {:ok, course} ->
-            socket = advance(socket, now_ms, false)
-            actor_state = get_in(runtime(socket), [@actors_key, actor_name])
-            actor_state = %{actor_state | active_course: course, active_course_completed?: false}
+            actor_state = %{
+              projected_actor
+              | active_course: course,
+                active_course_completed?: false
+            }
+
             socket = update_actor_state(socket, actor_name, actor_state)
             socket = publish_actor_snapshots(socket, %{actor_name => actor_state}, now_ms)
             {:ok, schedule_actor_tick(socket)}
@@ -502,6 +514,17 @@ defmodule LushView.ActorRuntime do
       else: update_actor_assign(socket, actors, now_ms)
   end
 
+  defp advance_actor(socket, actor_name, now_ms) do
+    case get_in(runtime(socket), [@actors_key, actor_name]) do
+      nil ->
+        socket
+
+      actor_state ->
+        {actor_state, _values} = advance_actor_attributes(actor_state, now_ms)
+        update_actor_state(socket, actor_name, actor_state)
+    end
+  end
+
   @doc "Accepts a newer named client sample and stores projected vector targets for pursuit."
   def reconcile(socket, actor_name, report, now_ms \\ System.monotonic_time(:millisecond))
 
@@ -519,7 +542,7 @@ defmodule LushView.ActorRuntime do
       bounds = Map.new(attributes, fn {name, state} -> {name, state.boundaries} end)
       projected = advance_values(values, change_rates, bounds, age_ms)
 
-      socket = advance(socket, now_ms, false)
+      socket = advance_actor(socket, actor_name, now_ms)
       runtime = runtime(socket)
       actor_state = get_in(runtime, [@actors_key, actor_name])
 
@@ -579,7 +602,7 @@ defmodule LushView.ActorRuntime do
     current_values =
       Map.new(actor_state.attributes, fn {name, state} -> {name, state.value} end)
 
-    sample = ActionCourse.advance_course(course, current_values, now_ms)
+    sample = advance_action_course_safely(course, current_values, now_ms)
 
     attributes =
       Map.new(actor_state.attributes, fn {name, state} ->
@@ -589,12 +612,77 @@ defmodule LushView.ActorRuntime do
         {name, %{state | value: value, change_rate: rate, sampled_at: now_ms}}
       end)
 
+    invalid? = not is_nil(Map.get(sample, :invalid_reason))
+
     {%{
        actor_state
        | attributes: attributes,
-         active_course: sample.course,
-         active_course_completed?: sample.completed?
+         active_course: if(invalid?, do: nil, else: sample.course),
+         active_course_completed?: sample.completed? or invalid?
      }, sample.values}
+  end
+
+  defp advance_action_course_safely(course, values, now_ms) do
+    case ActionCourse.advance_course(course, values, now_ms) do
+      %{values: _values, change_rates: _change_rates, completed?: _completed?} = sample ->
+        if valid_course_sample?(sample, values) do
+          if is_nil(Map.get(sample, :invalid_reason)) and not is_map(Map.get(sample, :course)) do
+            invalidated_course_sample(course, values, now_ms, "action course sample omitted its cursor")
+          else
+            Map.put_new(sample, :course, course)
+          end
+        else
+          invalidated_course_sample(course, values, now_ms, "action course sample values were invalid")
+        end
+
+      {:error, reason} ->
+        invalidated_course_sample(course, values, now_ms, reason)
+
+      other ->
+        invalidated_course_sample(course, values, now_ms, "invalid action course sample: #{inspect(other)}")
+    end
+  rescue
+    error in [ArgumentError, ArithmeticError, KeyError, FunctionClauseError] ->
+      invalidated_course_sample(course, values, now_ms, Exception.message(error))
+  end
+
+  defp valid_course_sample?(%{values: values, change_rates: change_rates, completed?: completed?}, expected)
+       when is_map(values) and is_map(change_rates) and is_boolean(completed?) do
+    expected_keys = MapSet.new(Map.keys(expected))
+
+    MapSet.new(Map.keys(values)) == expected_keys and
+      MapSet.new(Map.keys(change_rates)) == expected_keys and
+      Enum.all?(values, fn {_name, value} -> finite_number?(value) end) and
+      Enum.all?(change_rates, fn {_name, rate} -> finite_number?(rate) end)
+  end
+
+  defp valid_course_sample?(_sample, _expected), do: false
+
+  defp invalidated_course_sample(course, values, now_ms, reason) do
+    course = if is_map(course), do: course, else: %{}
+    previous_progress = Map.get(course, :progress, %{})
+    previous_progress = if is_map(previous_progress), do: previous_progress, else: %{}
+    previous_sampled_at = Map.get(previous_progress, :sampled_at)
+
+    sampled_at =
+      if finite_number?(previous_sampled_at),
+        do: max(now_ms, previous_sampled_at),
+        else: now_ms
+
+    progress =
+      Map.merge(previous_progress, %{
+        sampled_at: sampled_at,
+        completed?: true,
+        invalid_reason: reason
+      })
+
+    %{
+      values: values,
+      change_rates: Map.new(values, fn {name, _value} -> {name, 0} end),
+      completed?: true,
+      course: Map.put(course, :progress, progress),
+      invalid_reason: reason
+    }
   end
 
   defp advance_continuous_attributes(actor_state, now_ms) do
@@ -1070,7 +1158,7 @@ defmodule LushView.ActorRuntime do
     runtime = runtime(socket)
 
     if Map.get(runtime, :actor_hooks_attached?, false) and
-         not Map.get(runtime, :actor_tick_scheduled?, false) and actor_pursuit_active?(runtime) do
+         not Map.get(runtime, :actor_tick_scheduled?, false) and actor_tick_active?(runtime) do
       interval = Map.get(runtime, :actor_tick_interval_ms, @default_tick_interval_ms)
       timer = Process.send_after(self(), @tick_message, interval)
       update_runtime(socket, %{actor_tick_scheduled?: true, actor_tick_timer: timer})
@@ -1079,32 +1167,80 @@ defmodule LushView.ActorRuntime do
     end
   end
 
-  defp actor_pursuit_active?(runtime) do
+  defp actor_tick_active?(runtime) do
     runtime
     |> Map.get(@actors_key, %{})
-    |> Enum.any?(fn {_actor_name, actor_state} ->
-      pursuit_active? =
-        Enum.any?(actor_state.targets, fn {name, target} ->
-          state = Map.fetch!(actor_state.attributes, name)
-          target_rate = Map.get(actor_state.target_change_rates, name, 0)
-          abs(target - state.value) > 0.000001 or target_rate != 0
-        end)
+    |> Enum.any?(fn {_actor_name, actor_state} -> timer_actor_active?(actor_state) end)
+  end
 
-      direct_motion_active? =
-        Enum.any?(actor_state.attributes, fn {_name, state} -> state.change_rate != 0 end)
+  defp timer_actor_active?(actor_state) do
+    case Map.get(actor_state, :active_course) do
+      nil ->
+        pursuit_active? =
+          Enum.any?(actor_state.targets, fn {name, target} ->
+            state = Map.fetch!(actor_state.attributes, name)
+            target_rate = Map.get(actor_state.target_change_rates, name, 0)
+            abs(target - state.value) > 0.000001 or target_rate != 0
+          end)
 
-      course_active? =
-        Map.get(actor_state, :active_course) != nil and
-          not Map.get(actor_state, :active_course_completed?, false)
+        direct_motion_active? =
+          Enum.any?(actor_state.attributes, fn {_name, state} -> state.change_rate != 0 end)
 
-      pursuit_active? or direct_motion_active? or course_active?
-    end)
+        pursuit_active? or direct_motion_active?
+
+      _course ->
+        not Map.get(actor_state, :active_course_completed?, false)
+    end
   end
 
   defp handle_tick(socket) do
     socket = update_runtime(socket, %{actor_tick_scheduled?: false, actor_tick_timer: nil})
-    socket = advance(socket, System.monotonic_time(:millisecond))
+    socket = advance_timer_actors(socket, System.monotonic_time(:millisecond))
     schedule_actor_tick(socket)
+  end
+
+  defp advance_timer_actors(socket, now_ms) do
+    runtime = runtime(socket)
+    actors = Map.get(runtime, @actors_key, %{})
+
+    advanced_actors =
+      actors
+      |> Enum.filter(fn {_actor_name, actor_state} -> timer_actor_active?(actor_state) end)
+      |> Map.new(fn {actor_name, actor_state} ->
+        {actor_state, _values} = advance_actor_attributes(actor_state, now_ms)
+        {actor_name, actor_state}
+      end)
+
+    if map_size(advanced_actors) == 0 do
+      socket
+    else
+      socket = update_runtime(socket, %{@actors_key => Map.merge(actors, advanced_actors)})
+
+      changed_actors =
+        Map.filter(advanced_actors, fn {actor_name, actor_state} ->
+          actor_render_state_changed?(Map.fetch!(actors, actor_name), actor_state)
+        end)
+
+      if map_size(changed_actors) == 0,
+        do: socket,
+        else: publish_actor_snapshots(socket, changed_actors, now_ms)
+    end
+  end
+
+  defp actor_render_state_changed?(before, next_state) do
+    render_values(before) != render_values(next_state) or
+      course_identity(before) != course_identity(next_state)
+  end
+
+  defp course_identity(%{active_course: %{id: id, started_at: started_at}}),
+    do: {id, started_at}
+
+  defp course_identity(_actor_state), do: nil
+
+  defp render_values(actor_state) do
+    Map.new(actor_state.attributes, fn {name, state} ->
+      {name, {state.value, state.change_rate}}
+    end)
   end
 
   defp normalize_tick_interval!(value) when is_integer(value) and value > 0, do: value

@@ -207,4 +207,236 @@ defmodule LushView.ActionCourseDslTest do
     assert sample.values.x == 0.5
     assert sample.change_rates.x == 10
   end
+
+  test "start_course accepts target actions with a keyword base rate magnitude" do
+    attributes = %{x: %{value: 150, change_rate_base: 180, boundaries: {40, 360}}}
+
+    definition = %{
+      id: "demo-forward",
+      steps: [ActionCourse.action(:x, target: 360, base_rate: 1)]
+    }
+
+    assert {:ok, course} = ActionCourse.start_course(definition, attributes, 0)
+    sample = ActionCourse.advance_course(course, %{x: 150}, 500)
+    assert sample.values.x == 240
+    assert sample.change_rates.x == 180
+  end
+
+  test "positive rate magnitudes follow target direction through advancement and replacement" do
+    attributes = %{x: %{value: 100, change_rate_base: 20}}
+
+    reverse_definition = %{
+      id: "reverse",
+      steps: [ActionCourse.action(:x, target: 0, base_rate: 1)],
+      repeat: false
+    }
+
+    {:ok, reverse_course} = ActionCourse.start_course(reverse_definition, attributes, 0)
+    reversed = ActionCourse.advance_course(reverse_course, %{x: 100}, 1_000)
+    assert reversed.values.x == 80
+    assert reversed.change_rates.x == -20
+
+    replacement_attributes = %{x: %{value: reversed.values.x, change_rate_base: 20}}
+
+    {:ok, replacement} =
+      ActionCourse.start_course(
+        %{id: "forward", steps: [ActionCourse.action(:x, target: 100, base_rate: 1)]},
+        replacement_attributes,
+        1_000
+      )
+
+    advanced = ActionCourse.advance_course(replacement, %{x: 80}, 1_500)
+    assert advanced.values.x == 90
+    assert advanced.change_rates.x == 20
+  end
+
+  test "rate plus time preserves the explicitly signed rate" do
+    attributes = %{x: %{value: 10}}
+
+    definition = %{
+      id: "signed-rate",
+      steps: [ActionCourse.action(:x, rate: -4, milliseconds: 1_000)]
+    }
+
+    {:ok, course} = ActionCourse.start_course(definition, attributes, 0)
+    sample = ActionCourse.sample_course(course, 500)
+
+    assert sample.values.x == 8
+    assert sample.change_rates.x == -4
+  end
+
+  test "amount plus time derives a negative rate from a negative amount" do
+    attributes = %{x: %{value: 20}}
+
+    definition = %{
+      id: "negative-amount",
+      steps: [ActionCourse.action(:x, add: -10, milliseconds: 1_000)]
+    }
+
+    {:ok, course} = ActionCourse.start_course(definition, attributes, 0)
+    sample = ActionCourse.sample_course(course, 500)
+
+    assert sample.values.x == 15
+    assert sample.change_rates.x == -10
+  end
+
+  test "starting a course rejects a nonpositive rate magnitude without raising" do
+    attributes = %{x: %{value: 100, change_rate_base: 20}}
+    definition = %{id: "invalid", steps: [ActionCourse.action(:x, target: 0, rate: 0)]}
+
+    assert {:error, reason} = ActionCourse.start_course(definition, attributes, 0)
+    assert reason =~ "rate magnitude must be finite and positive"
+  end
+
+  test "a nonpositive amount-rate magnitude in any step is rejected at course start" do
+    attributes = %{x: %{value: 0, change_rate_base: 20}}
+
+    for {rate_key, magnitude} <- [{:rate, 0}, {:base_rate, 0}, {:base_rate, -1}] do
+      definition = %{
+        id: "invalid-later-#{rate_key}-#{magnitude}",
+        steps: [
+          ActionCourse.action(:x, add: 10, milliseconds: 100),
+          ActionCourse.action(:x, [{:target, 20}, {rate_key, magnitude}])
+        ],
+        repeat: false
+      }
+
+      assert {:error, reason} = ActionCourse.start_course(definition, attributes, 0)
+      assert reason =~ "rate magnitude must be finite and positive"
+    end
+  end
+
+  test "a state-dependent target overflow safely completes sampled and advanced courses" do
+    attributes = %{x: %{value: 0}}
+
+    definition = %{
+      id: "dynamic-target-overflow",
+      steps: [
+        ActionCourse.action(:x, add: -1.0e308, milliseconds: 1_000),
+        ActionCourse.action(:x, target: 1.0e308, rate: 1.0e100)
+      ],
+      repeat: false
+    }
+
+    {:ok, course} = ActionCourse.start_course(definition, attributes, 0)
+
+    sampled = ActionCourse.sample_course(course, 1_000)
+    assert sampled.values.x == -1.0e308
+    assert sampled.change_rates.x == 0
+    assert sampled.completed?
+    assert sampled.invalid_reason == "action factor resolution overflowed finite numeric range"
+
+    advanced = ActionCourse.advance_course(course, %{x: 0}, 1_000)
+    assert advanced.values.x == -1.0e308
+    assert advanced.change_rates.x == 0
+    assert advanced.completed?
+    assert advanced.invalid_reason == "action factor resolution overflowed finite numeric range"
+    assert advanced.course.progress.invalid_reason == advanced.invalid_reason
+  end
+
+  test "zero amount-rate actions skip their step by default" do
+    attributes = %{x: %{value: 5}}
+
+    definition = %{
+      id: "skip-zero",
+      steps: [
+        ActionCourse.action(:x, add: 0, rate: 10),
+        ActionCourse.action(:x, add: 10, milliseconds: 1_000)
+      ],
+      repeat: false
+    }
+
+    {:ok, course} = ActionCourse.start_course(definition, attributes, 0)
+    sample = ActionCourse.sample_course(course, 500)
+
+    assert sample.values.x == 10
+    assert sample.change_rates.x == 10
+    refute sample.completed?
+  end
+
+  test "zero amount-rate actions can end the course" do
+    attributes = %{x: %{value: 5}}
+
+    definition = %{
+      id: "end-zero",
+      steps: [
+        ActionCourse.action(:x, [add: 0, rate: 10], on_zero: :end_course),
+        ActionCourse.action(:x, add: 10, milliseconds: 1_000)
+      ],
+      repeat: false
+    }
+
+    {:ok, course} = ActionCourse.start_course(definition, attributes, 0)
+    sample = ActionCourse.sample_course(course, 500)
+
+    assert sample.values.x == 5
+    assert sample.change_rates.x == 0
+    assert sample.completed?
+  end
+
+  test "zero action cancels its concurrent step and end_course takes priority" do
+    attributes = %{x: %{value: 5}, y: %{value: 0}, z: %{value: 2}}
+
+    skip_definition = %{
+      id: "skip-concurrent-zero",
+      steps: [
+        ActionCourse.step([
+          ActionCourse.action(:x, add: 0, rate: 10),
+          ActionCourse.action(:y, add: 10, milliseconds: 1_000)
+        ]),
+        ActionCourse.action(:y, add: 10, milliseconds: 1_000)
+      ],
+      repeat: false
+    }
+
+    {:ok, skip_course} = ActionCourse.start_course(skip_definition, attributes, 0)
+    skipped = ActionCourse.sample_course(skip_course, 500)
+
+    assert skipped.values == %{x: 5, y: 5, z: 2}
+    assert skipped.change_rates == %{x: 0, y: 10, z: 0}
+    refute skipped.completed?
+
+    end_definition = %{
+      id: "end-concurrent-zero",
+      steps: [
+        ActionCourse.step([
+          ActionCourse.action(:x, [add: 0, rate: 10], on_zero: :skip_step),
+          ActionCourse.action(:y, [add: 0, rate: 10], on_zero: :end_course),
+          ActionCourse.action(:z, add: 10, milliseconds: 1_000)
+        ]),
+        ActionCourse.action(:z, add: 10, milliseconds: 1_000)
+      ],
+      repeat: false
+    }
+
+    {:ok, end_course} = ActionCourse.start_course(end_definition, attributes, 0)
+    ended = ActionCourse.sample_course(end_course, 500)
+
+    assert ended.values == attributes_values(attributes)
+    assert ended.change_rates == %{x: 0, y: 0, z: 0}
+    assert ended.completed?
+  end
+
+  test "on_zero does not change explicit timed no-ops and validates its value" do
+    attributes = %{x: %{value: 5}}
+
+    for action <- [
+          ActionCourse.action(:x, [add: 0, milliseconds: 350], on_zero: :end_course),
+          ActionCourse.action(:x, [rate: 0, milliseconds: 350], on_zero: :end_course)
+        ] do
+      {:ok, course} =
+        ActionCourse.start_course(%{id: "timed-noop", steps: [action]}, attributes, 0)
+
+      sample = ActionCourse.sample_course(course, 100)
+      assert sample.values.x == 5
+      assert sample.completed? == false
+    end
+
+    assert_raise ArgumentError, "on_zero must be :skip_step or :end_course", fn ->
+      ActionCourse.action(:x, [add: 0, rate: 10], on_zero: :ignore)
+    end
+  end
+
+  defp attributes_values(attributes),
+    do: Map.new(attributes, fn {name, config} -> {name, config.value} end)
 end

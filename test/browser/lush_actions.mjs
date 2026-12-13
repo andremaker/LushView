@@ -417,4 +417,97 @@ assert.equal(root.listeners.size, 0)
   assert.equal(root.listeners.has("keyup"), false)
 }
 
+{
+  const bound = element("bound-circle", {
+    "data-lush-actor": "pilot",
+    "data-lush-bindings": JSON.stringify({x: "cx", y: "cy"}),
+    cx: "0",
+    cy: "0",
+  })
+  bound.isConnected = true
+  const root = rootWith(element("control"), bound)
+  const handlers = new Map()
+  let now = 1_000
+  let frameCallback = null
+  let nextFrameId = 0
+  const canceledFrames = []
+  const originalWindow = globalThis.window
+  const clock = mock.method(performance, "now", () => now)
+  globalThis.requestAnimationFrame = callback => {
+    frameCallback = callback
+    return ++nextFrameId
+  }
+  globalThis.cancelAnimationFrame = id => {
+    canceledFrames.push(id)
+    frameCallback = null
+  }
+  const hook = {
+    el: root,
+    handleEvent(name, callback) { handlers.set(name, callback); return name },
+    removeHandleEvent(name) { handlers.delete(name) },
+    pushEvent(_name, _payload, callback) { callback?.({server_time_ms: now}) },
+  }
+  const lifecycle = createLushActionsHook({previewLinearAction() {}, resolveLinearActionPreview() {}})
+
+  try {
+    lifecycle.mounted.call(hook)
+    const receive = handlers.get("lush:actor_snapshot")
+    receive({
+      actor: "pilot",
+      sampled_at_ms: now,
+      values: {x: 10, y: 3},
+      change_rates: {x: 2, y: 0},
+      boundaries: {x: [0, 100], y: [0, 100]},
+      vectors: {},
+      reconciliation: "server_authoritative",
+    })
+    assert.equal(bound.getAttribute("cx"), "10", "accepted initial values render immediately")
+
+    now = 1_500
+    const firstFrame = frameCallback
+    frameCallback = null
+    firstFrame(now)
+    assert.equal(bound.getAttribute("cx"), "11", "the actor runtime advances mapped values per frame")
+
+    // Simulate LiveView patching stale server values onto the same actor mapping.
+    bound.setAttribute("cx", "10")
+    lifecycle.updated.call(hook)
+    assert.equal(bound.getAttribute("cx"), "11",
+      "the hook restores the current presentation synchronously after a patch")
+
+    // A changed mapping uses the new mapped value and leaves the old destination alone.
+    bound.setAttribute("data-lush-bindings", JSON.stringify({y: "cy"}))
+    bound.setAttribute("cx", "99")
+    bound.setAttribute("cy", "99")
+    lifecycle.updated.call(hook)
+    assert.equal(bound.getAttribute("cx"), "99", "removed mappings no longer own their old DOM attribute")
+    assert.equal(bound.getAttribute("cy"), "3", "the new mapping receives the actor's current value")
+
+    receive({
+      actor: "other",
+      sampled_at_ms: now,
+      values: {x: 7},
+      change_rates: {x: 2},
+      boundaries: {x: [0, 100]},
+      vectors: {},
+      reconciliation: "server_authoritative",
+    })
+    bound.setAttribute("data-lush-actor", "other")
+    bound.setAttribute("data-lush-bindings", JSON.stringify({x: "cy"}))
+    bound.setAttribute("cy", "100")
+    lifecycle.updated.call(hook)
+    assert.equal(bound.getAttribute("cy"), "7",
+      "changing actor identity renders the new actor instead of preserving the old actor's presentation")
+    assert.ok(frameCallback, "active mapped rates keep animation frames scheduled")
+  } finally {
+    lifecycle.destroyed.call(hook)
+    clock.mock.restore()
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  }
+
+  assert.equal(frameCallback, null, "hook teardown cancels the outstanding actor frame")
+  assert.ok(canceledFrames.length > 0)
+}
+
 console.log("Lush action delegation, actor snapshots, and cleanup checks passed")

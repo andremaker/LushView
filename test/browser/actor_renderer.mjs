@@ -87,6 +87,126 @@ function bindingRoot(elements) {
 }
 
 {
+  let frameCallback = null
+  globalThis.requestAnimationFrame = callback => { frameCallback = callback; return 1 }
+  globalThis.cancelAnimationFrame = () => { frameCallback = null }
+
+  const root = boundElement("pilot", {x: "cx"}, {cx: "0"})
+  root.matches = selector => selector === "[data-lush-actor]"
+  root.querySelectorAll = () => []
+
+  const renderer = createActorRenderer({
+    root,
+    getActorState: () => ({values: {x: 5}, changeRates: {x: 2, unbound: 100}}),
+  })
+  renderer.render("pilot", 0)
+
+  assert.equal(root.getAttribute("cx"), "5", "the hook root itself can carry an actor binding")
+  assert.ok(frameCallback, "a moving mapped attribute schedules animation frames")
+  renderer.destroy()
+  assert.equal(frameCallback, null, "destroy cancels the pending frame")
+}
+
+{
+  let frameCallback = null
+  globalThis.requestAnimationFrame = callback => { frameCallback = callback; return 1 }
+  globalThis.cancelAnimationFrame = () => { frameCallback = null }
+
+  const target = boundElement("pilot", {x: "cx"}, {cx: "0", "data-x": "server"})
+  const root = bindingRoot([target])
+  const renderer = createActorRenderer({
+    root,
+    getActorState: () => ({values: {x: 7, unbound: 0}, changeRates: {x: 0, unbound: 100}}),
+  })
+
+  renderer.render("pilot", 0)
+  assert.equal(target.getAttribute("cx"), "7")
+  assert.equal(frameCallback, null,
+    "an unmapped moving value does not keep the renderer frame loop active")
+
+  target.setAttribute("cx", "3")
+  target.setAttribute("data-lush-bindings", JSON.stringify({x: "data-x"}))
+  renderer.refresh(10)
+  assert.equal(target.getAttribute("data-x"), "7",
+    "refresh applies a changed binding from the current actor state")
+  assert.equal(target.getAttribute("cx"), "3",
+    "refresh leaves attributes removed from the binding map at their patched value")
+  renderer.destroy()
+}
+
+{
+  let frameCallback = null
+  let active = true
+  globalThis.requestAnimationFrame = callback => { frameCallback = callback; return 1 }
+  globalThis.cancelAnimationFrame = () => { frameCallback = null }
+
+  const target = boundElement("pilot", {x: "cx"}, {cx: "5"})
+  const root = bindingRoot([target])
+  const renderer = createActorRenderer({
+    root,
+    getActorState: () => ({values: {x: 5}, changeRates: {x: 0}, courseActive: active}),
+  })
+
+  renderer.render("pilot", 0)
+  assert.ok(frameCallback, "an active timed course keeps frames scheduled during a zero-rate step")
+  const firstFrame = frameCallback
+  frameCallback = null
+  firstFrame(16)
+  assert.ok(frameCallback, "a course with future steps keeps the frame loop alive")
+
+  active = false
+  const finalFrame = frameCallback
+  frameCallback = null
+  finalFrame(32)
+  assert.equal(frameCallback, null, "the frame loop stops when the course completes")
+  renderer.destroy()
+}
+
+{
+  const adapter = createActorAdapter()
+  const target = boundElement("pilot", {x: "cx"}, {cx: "0"})
+  const root = bindingRoot([target])
+  let frameCallback = null
+  globalThis.requestAnimationFrame = callback => { frameCallback = callback; return 1 }
+  globalThis.cancelAnimationFrame = () => { frameCallback = null }
+
+  const renderer = createActorRenderer({root, getActorState: (actor, now) => adapter.getState(actor, now)})
+  const snapshot = (course, sampledAt, value, rate) => ({
+    actor: "pilot",
+    sampled_at_ms: sampledAt,
+    values: {x: value},
+    change_rates: {x: rate},
+    change_rate_bases: {x: 100},
+    boundaries: {x: [0, 100]},
+    vectors: {},
+    reconciliation: "server_authoritative",
+    course,
+  })
+  const course = {
+    id: "moving",
+    started_at: 0,
+    origin: {x: 0},
+    repeat: false,
+    steps: [{actions: [{attribute: "x", factors: {add: 100, milliseconds: 1_000}, options: {}}], completion: "all"}],
+  }
+
+  adapter.receiveSnapshot(snapshot(course, 0, 0, 100), {clientNowMs: 0})
+  renderer.render("pilot", 0)
+  assert.ok(frameCallback, "an active course starts the renderer frame loop")
+
+  adapter.receiveSnapshot(snapshot(null, 100, 10, 100), {clientNowMs: 100})
+  renderer.render("pilot", 100)
+  const finalFrame = frameCallback
+  frameCallback = null
+  finalFrame(116)
+  assert.equal(frameCallback, null, "course removal stops RAF scheduling")
+  assert.equal(target.getAttribute("cx"), "10")
+  assert.equal(adapter.getState("pilot", 200).values.x, 10,
+    "course removal holds the corrected value instead of resuming rate extrapolation")
+  renderer.destroy()
+}
+
+{
   const target = boundElement("pilot", {x: "cx"}, {cx: "0"})
   const listeners = new Map()
   const owner = {getAttribute() { return null }}

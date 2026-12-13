@@ -34,6 +34,7 @@ defmodule LushView.ActorComponentBindingTest do
 
   test "a function component can bind its existing root without replacing its structure" do
     assigns = %{actor: actor_assign()}
+    binding_attrs = LushView.actor_bindings(assigns.actor, %{x: "cx"})
 
     html =
       rendered_to_string(~H"""
@@ -43,6 +44,7 @@ defmodule LushView.ActorComponentBindingTest do
     assert html =~ ~s(data-lush-actor="circle")
     assert html =~ ~s(cx="7")
     assert html =~ ~s(data-lush-bindings=)
+    assert JSON.decode!(binding_attrs["data-lush-bindings"]) == %{"x" => "cx"}
   end
 
   test "same-name DOM attributes are the default when a component omits a mapping" do
@@ -50,6 +52,26 @@ defmodule LushView.ActorComponentBindingTest do
     attrs = LushView.actor_bindings(actor)
 
     assert JSON.decode!(attrs["data-lush-bindings"]) == %{"x" => "x", "opacity" => "opacity"}
+  end
+
+  test "mapping aliases cannot bind one actor attribute more than once" do
+    assert_raise ArgumentError,
+                 "actor binding mapping contains duplicate actor attributes",
+                 fn ->
+                   LushView.actor_bindings(actor_assign(), %{"x" => "data-x", x: "cx"})
+                 end
+  end
+
+  test "mappings reject undeclared actor attributes and duplicate DOM attributes" do
+    actor = actor_assign()
+
+    assert_raise ArgumentError, "unknown actor binding attribute :missing", fn ->
+      LushView.actor_bindings(actor, %{missing: "cx"})
+    end
+
+    assert_raise ArgumentError, "actor binding DOM attributes must be unique", fn ->
+      LushView.actor_bindings(actor, %{x: "cx", opacity: "cx"})
+    end
   end
 
   defp actor_assign do

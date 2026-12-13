@@ -94,8 +94,10 @@ case LushView.set_action_course(socket, :circle, %{
 end
 ```
 
-The active course is part of the actor sample and browser snapshot. Browser
-presentation of those named values through actor bindings is still pending.
+The active course is included in actor samples and browser snapshots. The
+browser executes its multi-step definition locally and presents its values
+through `actor_bindings/2`, without waiting for another server sample to move
+through each step.
 
 ## Renderer-independent movement API
 
