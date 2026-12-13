@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import {
   installLushPublicInterface,
   publishActorState,
+  registerControlHandlers,
   removeActorView,
 } from "../../priv/static/assets/js/lush_public_interface.js"
 
@@ -64,6 +65,34 @@ function publish(window, root, value) {
   removeActorView(window, firstRoot)
   assert.equal(api.actors.get("pilot").state.values.x, 5)
   assert.equal(api.actors.list({within: firstRoot}).length, 0)
+}
+
+{
+  const {window, firstRoot, secondRoot, api} = fixture()
+  const calls = []
+  const firstUnregister = registerControlHandlers(window, firstRoot, {
+    trigger(control) { calls.push(["trigger", control]); return {accepted: true, root: "first"} },
+    input(control, actor, input) { calls.push(["input", control, actor, input]); return true },
+    pointer(control, movement) { calls.push(["pointer", control, movement]); return true },
+  })
+  registerControlHandlers(window, secondRoot, {
+    trigger(control) { calls.push(["trigger-second", control]); return true },
+    input(control, actor, input) { calls.push(["input-second", control, actor, input]); return true },
+    pointer(control, movement) { calls.push(["pointer-second", control, movement]); return true },
+  })
+
+  assert.deepEqual(api.controls.trigger("cycle", {within: firstRoot}), {accepted: true, root: "first"})
+  assert.equal(api.controls.input("direction", "pilot", {
+    kind: "vector", name: "position", fractions: {x: 1, y: 0},
+  }, {within: firstRoot}), true)
+  assert.equal(api.controls.pointer("aim", {point: [25, 30]}, {within: secondRoot}), true)
+  assert.deepEqual(calls.map(call => call[0]), ["trigger", "input", "pointer-second"])
+
+  assert.deepEqual(api.controls.trigger("cycle"), {accepted: false, reason: "ambiguous"},
+    "unscoped calls refuse to guess between LiveView roots")
+  firstUnregister()
+  assert.equal(api.controls.trigger("cycle"), true,
+    "unscoped calls work when only one LiveView root exposes the control")
 }
 
 console.log("Lush public interface checks passed")

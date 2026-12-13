@@ -196,6 +196,46 @@ export function createActorRuntime({
     return snapshot()
   }
 
+  function startCourse(definition, {nowMs, startedAtMs = nowMs, baseRates = {}, boundaries = attributeBounds} = {}) {
+    if (!Number.isFinite(nowMs) || !Number.isFinite(startedAtMs)) {
+      throw new TypeError("course start times must be finite")
+    }
+    sample(nowMs)
+    const course = {
+      ...definition,
+      origin: Object.fromEntries(Object.entries(currentValues)),
+      started_at: startedAtMs,
+    }
+    installCourse(course, finiteRecord(baseRates, "baseRates"), boundaryRecord(boundaries), 0)
+    localSampledAtMs = nowMs
+    return snapshot()
+  }
+
+  function applyDisplacement(delta, nowMs) {
+    sample(nowMs)
+    const displacement = finiteRecord(delta, "displacement")
+    assertSameAttributes(currentValues, displacement, "displacement")
+    currentValues = Object.fromEntries(Object.entries(currentValues).map(([name, value]) => [
+      name,
+      value + displacement[name],
+    ]))
+    const constrained = advanceAttributes({
+      values: currentValues,
+      changeRates: zeroRates(currentValues),
+      boundaries: attributeBounds,
+      elapsedMs: 0,
+    })
+    currentValues = constrained.values
+    currentRates = constrained.changeRates
+    actionCourseCursor = null
+    actionCourseId = null
+    actionCourseStartedAt = null
+    actionCourseElapsedMs = 0
+    actionCourseActive = false
+    localSampledAtMs = nowMs
+    return snapshot()
+  }
+
   function receive(serverSample, {
     clientNowMs,
     serverMinusClientMs = null,
@@ -311,7 +351,7 @@ export function createActorRuntime({
     return lastServerSample === null ? null : copyServerSample(lastServerSample)
   }
 
-  return {sample, setChangeRates, receive, latestServerSample, setServerClockOffset}
+  return {sample, setChangeRates, startCourse, applyDisplacement, receive, latestServerSample, setServerClockOffset}
 }
 
 /** Attach named actor runtimes to pushed LiveView samples without a DOM dependency. */
@@ -345,6 +385,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
         config.base_change_rates ?? config.baseChangeRates ?? config.change_rates ?? config.changeRates ?? {},
       ),
       changeRateBases: config.change_rate_bases ?? config.changeRateBases ?? {},
+      boundaries: boundaryRecord(config.boundaries ?? {}),
       vectors: vectorRecord(config.vectors ?? {}, finiteRecord(config.values ?? config.initialValues, "actor config values")),
       controls: controlRecord(config.controls ?? {}, actor),
       contributions: new Map(),
@@ -439,6 +480,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       if (snapshot.change_rate_bases !== undefined) {
         activeEntry.changeRateBases = optionalFiniteRecord(snapshot.change_rate_bases, "change_rate_bases")
       }
+      if (snapshot.boundaries !== undefined) activeEntry.boundaries = boundaryRecord(snapshot.boundaries)
       if (snapshot.control_inputs !== undefined) {
         activeEntry.contributions = contributionRecord(snapshot.control_inputs, activeEntry)
       }
@@ -473,6 +515,39 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
   function getVectors(actor) {
     const vectors = actors.get(actor)?.vectors
     return vectors ? Object.fromEntries(Object.entries(vectors).map(([name, members]) => [name, [...members]])) : null
+  }
+
+  function getBoundaries(actor) {
+    const boundaries = actors.get(actor)?.boundaries
+    return boundaries ? Object.fromEntries(Object.entries(boundaries).map(([name, pair]) => [name, [...pair]])) : null
+  }
+
+  function getChangeRateBases(actor) {
+    const bases = actors.get(actor)?.changeRateBases
+    return bases ? Object.fromEntries(Object.entries(bases)) : null
+  }
+
+  function startCourse(actor, definition, {nowMs = performance.now(), startedAtMs = nowMs} = {}) {
+    const entry = actors.get(actor)
+    if (!entry) return {accepted: false, state: null}
+    const state = entry.runtime.startCourse(definition, {
+      nowMs,
+      startedAtMs,
+      baseRates: entry.changeRateBases,
+      boundaries: entry.boundaries,
+    })
+    entry.courseId = definition.id
+    if (typeof onState === "function") onState(actor, state, {accepted: true, course: definition})
+    return {accepted: true, state}
+  }
+
+  function applyDisplacement(actor, delta, nowMs = performance.now()) {
+    const entry = actors.get(actor)
+    if (!entry) return {accepted: false, state: null}
+    const state = entry.runtime.applyDisplacement(delta, nowMs)
+    entry.courseId = null
+    if (typeof onState === "function") onState(actor, state, {accepted: true, displacement: delta})
+    return {accepted: true, state}
   }
 
   function applyControlInput(actor, control, input, nowMs = performance.now()) {
@@ -535,6 +610,10 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     getState,
     getControls,
     getVectors,
+    getBoundaries,
+    getChangeRateBases,
+    startCourse,
+    applyDisplacement,
     applyControlInput,
     setServerClockOffset,
     latestServerSample,
@@ -548,10 +627,12 @@ function controlRecord(value, ownerActor) {
   }
   const controls = []
   for (const [name, control] of Object.entries(value)) {
-    if (!control || typeof control !== "object" || Array.isArray(control) || !Array.isArray(control.inputs)) {
-      throw new TypeError(`controls.${name} must include an inputs list`)
+    if (!control || typeof control !== "object" || Array.isArray(control) ||
+        (control.inputs !== undefined && !Array.isArray(control.inputs)) ||
+        (control.inputs === undefined && control.type !== "trigger")) {
+      throw new TypeError(`controls.${name} must include a valid inputs list`)
     }
-    const inputs = control.inputs.map(binding => {
+    const inputs = (control.inputs ?? []).map(binding => {
       if (!binding || typeof binding !== "object" ||
           typeof binding.actor !== "string" ||
           !["vector", "attribute"].includes(binding.kind) ||
@@ -565,6 +646,11 @@ function controlRecord(value, ownerActor) {
       enabled: control.enabled !== false,
       resume_held_keys: control.resume_held_keys !== false,
       inputs,
+      ...(Object.hasOwn(control, "button_set") ? {button_set: control.button_set} : {}),
+      ...(Object.hasOwn(control, "courses") ? {courses: control.courses} : {}),
+      ...(Object.hasOwn(control, "input_index") ? {input_index: control.input_index} : {}),
+      ...(Object.hasOwn(control, "course_id_prefix") ? {course_id_prefix: control.course_id_prefix} : {}),
+      ...(Object.hasOwn(control, "mode") ? {mode: control.mode} : {}),
       ownerActor,
     }])
   }
@@ -723,6 +809,10 @@ function boundaryRecord(value) {
     }
   }
   return Object.fromEntries(entries)
+}
+
+function zeroRates(values) {
+  return Object.fromEntries(Object.keys(values).map(name => [name, 0]))
 }
 
 function completeRates(values, rates) {

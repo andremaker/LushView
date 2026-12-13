@@ -15,6 +15,8 @@ defmodule LushView.ActorRuntime do
   @actors_key :actors
   @assign_key :actor_assign_name
   @sample_event "lush:actor_sample"
+  @trigger_event "lush:control_trigger"
+  @pointer_event "lush:control_pointer"
   @snapshot_event "lush:actor_snapshot"
   @tick_message :lush_actor_tick
   @default_tick_interval_ms 100
@@ -63,6 +65,14 @@ defmodule LushView.ActorRuntime do
     handle_event_at(@sample_event, params, socket, System.monotonic_time(:millisecond))
   end
 
+  def handle_event(@trigger_event, params, socket) do
+    handle_event_at(@trigger_event, params, socket, System.monotonic_time(:millisecond))
+  end
+
+  def handle_event(@pointer_event, params, socket) do
+    handle_event_at(@pointer_event, params, socket, System.monotonic_time(:millisecond))
+  end
+
   def handle_event(_event, _params, socket), do: {:cont, socket}
 
   @doc false
@@ -105,10 +115,254 @@ defmodule LushView.ActorRuntime do
     end
   end
 
+  def handle_event_at(@trigger_event, params, socket, now_ms)
+      when is_map(params) and is_number(now_ms),
+      do: trigger_control(params, socket, now_ms)
+
+  def handle_event_at(@trigger_event, _params, socket, _now_ms),
+    do: {:halt, %{accepted: false, reason: :invalid_control_trigger}, socket}
+
+  def handle_event_at(@pointer_event, params, socket, now_ms)
+      when is_map(params) and is_number(now_ms),
+      do: pointer_control(params, socket, now_ms)
+
+  def handle_event_at(@pointer_event, _params, socket, _now_ms),
+    do: {:halt, %{accepted: false, reason: :invalid_control_pointer}, socket}
+
   def handle_event_at(@sample_event, _params, socket, _now_ms),
     do: {:halt, %{accepted: false}, socket}
 
   def handle_event_at(_event, _params, socket, _now_ms), do: {:cont, socket}
+
+  defp trigger_control(params, socket, now_ms) do
+    runtime = runtime(socket)
+    controls = Map.get(runtime, :controls, %{})
+    control_name = find_named_key(controls, param(params, :control))
+    input_index = normalize_control_input_index(param(params, :input_index))
+
+    with control when is_map(control) <- Map.get(controls, control_name),
+         true <- control.type == :trigger || {:error, :wrong_control_type},
+         true <- Map.get(control, :enabled, true) || {:error, :control_disabled},
+         {:ok, index} <- input_index,
+         true <- index > Map.get(control, :input_index, 0) || {:error, :stale_input_index},
+         true <- not client_course_supplied?(params) || {:error, :client_course_not_allowed},
+         courses when is_list(courses) and courses != [] <- Map.get(control, :courses),
+         {actor_name, definition} <- Enum.at(courses, rem(index - 1, length(courses))) do
+      definition = Map.put(definition, :id, "#{control.course_id_prefix}-#{index}")
+      next_socket = put_control_input_index(socket, control_name, control, index)
+
+      case set_action_course(next_socket, actor_name, definition, now_ms) do
+        {:ok, next_socket} ->
+          actor_state = get_in(runtime(next_socket), [@actors_key, actor_name])
+          control_reply(next_socket, actor_name, control_name, index, actor_state, now_ms)
+
+        {:error, reason, _next_socket} ->
+          rejected_control(socket, :invalid_action_course, reason)
+      end
+    else
+      nil -> rejected_control(socket, :unknown_control)
+      {:error, reason} -> rejected_control(socket, reason)
+      [] -> rejected_control(socket, :missing_trigger_courses)
+      _invalid -> rejected_control(socket, :invalid_control_trigger)
+    end
+  rescue
+    error in [ArgumentError, ArithmeticError, KeyError, FunctionClauseError] ->
+      rejected_control(socket, :invalid_control_trigger, Exception.message(error))
+  end
+
+  defp pointer_control(params, socket, now_ms) do
+    runtime = runtime(socket)
+    controls = Map.get(runtime, :controls, %{})
+    control_name = find_named_key(controls, param(params, :control))
+    input_index = normalize_control_input_index(param(params, :input_index))
+
+    with control when is_map(control) <- Map.get(controls, control_name),
+         true <- control.type == :mousemove || {:error, :wrong_control_type},
+         true <- Map.get(control, :enabled, true) || {:error, :control_disabled},
+         {:ok, index} <- input_index,
+         true <- index > Map.get(control, :input_index, 0) || {:error, :stale_input_index},
+         [{actor_name, :vector, vector_name}] <- Map.get(control, :inputs, []),
+         %{vectors: vectors} <- get_in(runtime, [@actors_key, actor_name]),
+         members when is_list(members) and length(members) == 2 <- Map.get(vectors, vector_name),
+         {:ok, coordinates} <- pointer_coordinates(params, control.mode),
+         {:ok, next_socket} <-
+           apply_pointer_update(
+             socket,
+             control_name,
+             control,
+             actor_name,
+             members,
+             coordinates,
+             index,
+             now_ms
+           ) do
+      actor_state = get_in(runtime(next_socket), [@actors_key, actor_name])
+      control_reply(next_socket, actor_name, control_name, index, actor_state, now_ms)
+    else
+      nil -> rejected_control(socket, :unknown_control)
+      {:error, reason} -> rejected_control(socket, reason)
+      _invalid -> rejected_control(socket, :invalid_control_pointer)
+    end
+  rescue
+    error in [ArgumentError, ArithmeticError, KeyError, FunctionClauseError] ->
+      rejected_control(socket, :invalid_control_pointer, Exception.message(error))
+  end
+
+  defp apply_pointer_update(
+         socket,
+         control_name,
+         control,
+         actor_name,
+         members,
+         coordinates,
+         index,
+         now_ms
+       ) do
+    socket = put_control_input_index(socket, control_name, control, index)
+    socket = advance_actor(socket, actor_name, now_ms)
+    actor_state = get_in(runtime(socket), [@actors_key, actor_name])
+
+    case control.mode do
+      :target ->
+        targets =
+          Enum.zip(members, coordinates)
+          |> Map.new(fn {attribute, value} ->
+            state = Map.fetch!(actor_state.attributes, attribute)
+            {value, _rate} = clamp_and_constrain(value, 0, state.boundaries)
+            {attribute, value}
+          end)
+
+        deltas =
+          Map.new(targets, fn {attribute, target} ->
+            {attribute, target - Map.fetch!(actor_state.attributes, attribute).value}
+          end)
+
+        distance =
+          deltas
+          |> Map.values()
+          |> Enum.reduce(0, fn delta, sum -> sum + delta * delta end)
+          |> :math.sqrt()
+
+        cond do
+          not finite_number?(distance) ->
+            {:error, :invalid_pointer_coordinates}
+
+          distance == 0 ->
+            socket = publish_actor_snapshots(socket, %{actor_name => actor_state}, now_ms)
+            {:ok, schedule_actor_tick(socket)}
+
+          true ->
+            actions =
+              Enum.flat_map(members, fn attribute ->
+                delta = Map.fetch!(deltas, attribute)
+
+                if delta == 0 do
+                  []
+                else
+                  multiplier = abs(delta) / distance
+                  target = Map.fetch!(targets, attribute)
+                  [ActionCourse.action(attribute, target: target, base_rate: multiplier)]
+                end
+              end)
+
+            course = %{
+              id: "#{control.course_id_prefix}-#{index}",
+              repeat: false,
+              steps: [ActionCourse.step(actions)]
+            }
+
+            case set_action_course(socket, actor_name, course, now_ms) do
+              {:ok, next_socket} -> {:ok, next_socket}
+              {:error, reason, _socket} -> {:error, reason}
+            end
+        end
+
+      :displacement ->
+        attributes =
+          Enum.zip(members, coordinates)
+          |> Enum.reduce(actor_state.attributes, fn {attribute, delta}, attributes ->
+            state = Map.fetch!(attributes, attribute)
+            {value, rate} = clamp_and_constrain(state.value + delta, 0, state.boundaries)
+
+            Map.put(attributes, attribute, %{
+              state
+              | value: value,
+                change_rate: rate,
+                sampled_at: now_ms
+            })
+          end)
+
+        actor_state = %{
+          actor_state
+          | attributes: attributes,
+            active_course: nil,
+            active_course_completed?: true,
+            targets: Map.drop(actor_state.targets, members),
+            target_change_rates: Map.drop(actor_state.target_change_rates, members),
+            target_sampled_at: now_ms
+        }
+
+        socket = update_actor_state(socket, actor_name, actor_state)
+        socket = publish_actor_snapshots(socket, %{actor_name => actor_state}, now_ms)
+        {:ok, schedule_actor_tick(socket)}
+
+      _other ->
+        {:error, :invalid_pointer_mode}
+    end
+  end
+
+  defp put_control_input_index(socket, control_name, control, index) do
+    runtime = runtime(socket)
+    controls = Map.put(runtime.controls, control_name, Map.put(control, :input_index, index))
+    update_runtime(socket, %{controls: controls})
+  end
+
+  defp control_reply(socket, actor_name, control_name, index, actor_state, now_ms) do
+    {:halt,
+     %{
+       accepted: true,
+       control: Atom.to_string(control_name),
+       input_index: index,
+       actor: Atom.to_string(actor_name),
+       sample: actor_sample(actor_state, now_ms, runtime(socket))
+     }, socket}
+  end
+
+  defp pointer_coordinates(params, :target),
+    do: normalize_pointer_coordinates(param(params, :point))
+
+  defp pointer_coordinates(params, :displacement),
+    do: normalize_pointer_coordinates(param(params, :delta))
+
+  defp pointer_coordinates(_params, _mode), do: {:error, :invalid_pointer_mode}
+
+  defp normalize_pointer_coordinates([x, y]) do
+    if finite_number?(x) and finite_number?(y),
+      do: {:ok, [x, y]},
+      else: {:error, :invalid_pointer_coordinates}
+  end
+
+  defp normalize_pointer_coordinates(_coordinates), do: {:error, :invalid_pointer_coordinates}
+
+  defp normalize_control_input_index(index) when is_integer(index) and index > 0, do: {:ok, index}
+
+  defp normalize_control_input_index(index) when is_binary(index) do
+    case Integer.parse(index) do
+      {value, ""} when value > 0 -> {:ok, value}
+      _invalid -> {:error, :invalid_input_index}
+    end
+  end
+
+  defp normalize_control_input_index(_index), do: {:error, :invalid_input_index}
+
+  defp client_course_supplied?(params),
+    do: Map.has_key?(params, "course") or Map.has_key?(params, :course)
+
+  defp rejected_control(socket, reason, detail \\ nil) do
+    reply = %{accepted: false, reason: reason}
+    reply = if is_nil(detail), do: reply, else: Map.put(reply, :detail, detail)
+    {:halt, reply, socket}
+  end
 
   @doc false
   def initialize(
@@ -183,7 +437,16 @@ defmodule LushView.ActorRuntime do
       end)
 
     controls =
-      Map.new(controls, fn {name, control} -> {name, Map.put_new(control, :enabled, true)} end)
+      Map.new(controls, fn {name, control} ->
+        control = Map.put_new(control, :enabled, true)
+
+        if control.type in [:trigger, :mousemove] do
+          prefix = "lush-control-#{System.unique_integer([:positive, :monotonic])}"
+          {name, Map.merge(control, %{input_index: 0, course_id_prefix: prefix})}
+        else
+          {name, control}
+        end
+      end)
 
     socket =
       update_runtime(socket, %{
@@ -291,8 +554,7 @@ defmodule LushView.ActorRuntime do
         socket = update_runtime(socket, %{controls: controls})
 
         actors =
-          control.inputs
-          |> Enum.map(&elem(&1, 0))
+          control_actor_names(control)
           |> Enum.uniq()
           |> Map.new(fn actor_name ->
             {actor_name, get_in(runtime(socket), [@actors_key, actor_name])}
@@ -627,26 +889,44 @@ defmodule LushView.ActorRuntime do
       %{values: _values, change_rates: _change_rates, completed?: _completed?} = sample ->
         if valid_course_sample?(sample, values) do
           if is_nil(Map.get(sample, :invalid_reason)) and not is_map(Map.get(sample, :course)) do
-            invalidated_course_sample(course, values, now_ms, "action course sample omitted its cursor")
+            invalidated_course_sample(
+              course,
+              values,
+              now_ms,
+              "action course sample omitted its cursor"
+            )
           else
             Map.put_new(sample, :course, course)
           end
         else
-          invalidated_course_sample(course, values, now_ms, "action course sample values were invalid")
+          invalidated_course_sample(
+            course,
+            values,
+            now_ms,
+            "action course sample values were invalid"
+          )
         end
 
       {:error, reason} ->
         invalidated_course_sample(course, values, now_ms, reason)
 
       other ->
-        invalidated_course_sample(course, values, now_ms, "invalid action course sample: #{inspect(other)}")
+        invalidated_course_sample(
+          course,
+          values,
+          now_ms,
+          "invalid action course sample: #{inspect(other)}"
+        )
     end
   rescue
     error in [ArgumentError, ArithmeticError, KeyError, FunctionClauseError] ->
       invalidated_course_sample(course, values, now_ms, Exception.message(error))
   end
 
-  defp valid_course_sample?(%{values: values, change_rates: change_rates, completed?: completed?}, expected)
+  defp valid_course_sample?(
+         %{values: values, change_rates: change_rates, completed?: completed?},
+         expected
+       )
        when is_map(values) and is_map(change_rates) and is_boolean(completed?) do
     expected_keys = MapSet.new(Map.keys(expected))
 
@@ -1099,9 +1379,15 @@ defmodule LushView.ActorRuntime do
 
   defp actor_controls(controls, actor_name) do
     Enum.filter(controls, fn {_control_name, control} ->
-      Enum.any?(control.inputs, fn {actor, _kind, _name} -> actor == actor_name end)
+      actor_name in control_actor_names(control)
     end)
     |> Map.new()
+  end
+
+  defp control_actor_names(control) do
+    input_actors = Enum.map(Map.get(control, :inputs, []), &elem(&1, 0))
+    course_actors = Enum.map(Map.get(control, :courses, []), &elem(&1, 0))
+    input_actors ++ course_actors
   end
 
   defp serializable_controls(controls) do
@@ -1111,13 +1397,71 @@ defmodule LushView.ActorRuntime do
           %{actor: Atom.to_string(actor), kind: Atom.to_string(kind), name: Atom.to_string(name)}
         end)
 
-      {Atom.to_string(control_name),
-       %{
-         type: Atom.to_string(control.type),
-         enabled: control.enabled,
-         resume_held_keys: control.resume_held_keys,
-         inputs: inputs
-       }}
+      serialized = %{
+        type: Atom.to_string(control.type),
+        enabled: control.enabled,
+        resume_held_keys: control.resume_held_keys,
+        inputs: inputs
+      }
+
+      serialized =
+        case control.type do
+          :keyboard ->
+            Map.put(serialized, :button_set, serializable_button_set(control.button_set))
+
+          :trigger ->
+            serialized
+            |> Map.put(:input_index, control.input_index)
+            |> Map.put(:course_id_prefix, control.course_id_prefix)
+            |> Map.put(:courses, serializable_trigger_courses(control.courses))
+
+          :mousemove ->
+            serialized
+            |> Map.put(:input_index, control.input_index)
+            |> Map.put(:course_id_prefix, control.course_id_prefix)
+            |> Map.put(:mode, Atom.to_string(control.mode))
+
+          _type ->
+            serialized
+        end
+
+      {Atom.to_string(control_name), serialized}
+    end)
+  end
+
+  defp serializable_button_set(scheme) when scheme in [:arrows, :wasd],
+    do: Atom.to_string(scheme)
+
+  defp serializable_button_set(nil), do: nil
+
+  defp serializable_button_set(bindings) do
+    Enum.map(bindings, fn
+      {key, amount} ->
+        %{key: serializable_button_key(key), amount: amount}
+
+      {key, dimension, amount} ->
+        %{
+          key: serializable_button_key(key),
+          dimension: Atom.to_string(dimension),
+          amount: amount
+        }
+    end)
+  end
+
+  defp serializable_button_key({:mouse_button, button}),
+    do: %{mouse_button: Atom.to_string(button)}
+
+  defp serializable_button_key(key), do: key
+
+  defp serializable_trigger_courses(courses) do
+    Enum.map(courses, fn {actor, definition} ->
+      definition =
+        definition
+        |> Map.merge(%{origin: %{}, started_at: 0})
+        |> ActionCourse.course_to_json_map()
+        |> Map.drop(["origin", "started_at"])
+
+      %{actor: Atom.to_string(actor), definition: definition}
     end)
   end
 
@@ -1264,7 +1608,7 @@ defmodule LushView.ActorRuntime do
              repeat: _repeat
            } = course
        }),
-    do: ActionCourse.course_to_json_map(course)
+       do: ActionCourse.course_to_json_map(course)
 
   defp public_course(_actor_state), do: nil
 

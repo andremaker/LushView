@@ -255,7 +255,11 @@ defmodule LushView.ActorRuntimeTest do
              LushView.set_action_course(
                socket,
                :pilot,
-               %{id: "forward", steps: [LushView.action(:x, target: 20, milliseconds: 100)], repeat: false},
+               %{
+                 id: "forward",
+                 steps: [LushView.action(:x, target: 20, milliseconds: 100)],
+                 repeat: false
+               },
                started_at
              )
 
@@ -266,7 +270,11 @@ defmodule LushView.ActorRuntimeTest do
              LushView.set_action_course(
                socket,
                :pilot,
-               %{id: "return", steps: [LushView.action(:x, target: 0, milliseconds: 100)], repeat: false},
+               %{
+                 id: "return",
+                 steps: [LushView.action(:x, target: 0, milliseconds: 100)],
+                 repeat: false
+               },
                started_at + 50
              )
 
@@ -295,6 +303,7 @@ defmodule LushView.ActorRuntimeTest do
     runner = put_in(runner.attributes.y.sampled_at, runner.attributes.y.sampled_at - 1_000)
     course_actor = runtime.actors.pilot
     original_course_sampled_at = course_actor.active_course.progress.sampled_at
+
     course_actor =
       put_in(
         course_actor.active_course.progress.sampled_at,
@@ -303,8 +312,24 @@ defmodule LushView.ActorRuntimeTest do
 
     socket =
       socket
-      |> put_in([Access.key(:private), Access.key(:lush_view), Access.key(:actors), Access.key(:runner)], runner)
-      |> put_in([Access.key(:private), Access.key(:lush_view), Access.key(:actors), Access.key(:pilot)], course_actor)
+      |> put_in(
+        [
+          Access.key(:private),
+          Access.key(:lush_view),
+          Access.key(:actors),
+          Access.key(:runner)
+        ],
+        runner
+      )
+      |> put_in(
+        [
+          Access.key(:private),
+          Access.key(:lush_view),
+          Access.key(:actors),
+          Access.key(:pilot)
+        ],
+        course_actor
+      )
 
     course_sample = socket.assigns.lush.pilot.__lush__.sample
 
@@ -357,7 +382,11 @@ defmodule LushView.ActorRuntimeTest do
              LushView.set_action_course(
                socket,
                :pilot,
-               %{id: "replacement", steps: [LushView.action(:x, add: -50, milliseconds: 500)], repeat: false},
+               %{
+                 id: "replacement",
+                 steps: [LushView.action(:x, add: -50, milliseconds: 500)],
+                 repeat: false
+               },
                sampled_at + 500
              )
 
@@ -445,8 +474,10 @@ defmodule LushView.ActorRuntimeTest do
     updated = socket.private.lush_view
     assert updated.actors.pilot.attributes.x.value == 50
     assert updated.actors.pilot.active_course.progress.sampled_at == sampled_at + 500
+
     assert updated.actors.drone.active_course.progress.sampled_at ==
              drone_before.active_course.progress.sampled_at
+
     assert updated.actors.drone.attributes.y.value == drone_before.attributes.y.value
     assert socket.assigns.lush.drone.__lush__.sample == drone_sample
     assert socket.assigns.lush.drone.y == drone_before.attributes.y.value
@@ -460,8 +491,12 @@ defmodule LushView.ActorRuntimeTest do
 
     assert socket.assigns.lush.pilot.x == 50
     assert socket.assigns.lush.drone.y == 50
-    assert socket.private.lush_view.actors.pilot.active_course.progress.sampled_at == sampled_at + 500
-    assert socket.private.lush_view.actors.drone.active_course.progress.sampled_at == sampled_at + 500
+
+    assert socket.private.lush_view.actors.pilot.active_course.progress.sampled_at ==
+             sampled_at + 500
+
+    assert socket.private.lush_view.actors.drone.active_course.progress.sampled_at ==
+             sampled_at + 500
   end
 
   test "action courses reject undeclared actor attributes without changing the socket" do
@@ -472,7 +507,11 @@ defmodule LushView.ActorRuntimeTest do
              LushView.set_action_course(
                socket,
                :pilot,
-               %{id: "invalid", steps: [LushView.action(:z, target: 10, milliseconds: 100)], repeat: false},
+               %{
+                 id: "invalid",
+                 steps: [LushView.action(:z, target: 10, milliseconds: 100)],
+                 repeat: false
+               },
                sampled_at
              )
   end
@@ -672,15 +711,17 @@ defmodule LushView.ActorRuntimeTest do
         actors: [
           pilot: [
             attributes: %{
-              x: %{value: 4, change_rate: 2, change_rate_base: 10, boundaries: {0, 20}}
+              x: %{value: 4, change_rate: 2, change_rate_base: 10, boundaries: {0, 20}},
+              y: %{value: 5, change_rate_base: 10, boundaries: {0, 20}}
             },
-            vectors: [position: [:x]],
+            vectors: [position: [:x, :y]],
             reconciliation: :client_responsive
           ]
         ],
         controls: [
           direction_keys: [
             type: :keyboard,
+            button_set: :arrows,
             enabled: false,
             resume_held_keys: false,
             inputs: [{:pilot, :vector, :position}]
@@ -690,21 +731,370 @@ defmodule LushView.ActorRuntimeTest do
 
     assert [["lush:actor_snapshot", snapshot]] = Phoenix.LiveView.Utils.get_push_events(socket)
     assert snapshot.actor == "pilot"
-    assert snapshot.values == %{"x" => 4}
-    assert snapshot.change_rates == %{"x" => 2}
-    assert snapshot.change_rate_bases == %{"x" => 10}
-    assert snapshot.boundaries == %{"x" => [0, 20]}
-    assert snapshot.vectors == %{"position" => ["x"]}
+    assert snapshot.values == %{"x" => 4, "y" => 5}
+    assert snapshot.change_rates == %{"x" => 2, "y" => 0}
+    assert snapshot.change_rate_bases == %{"x" => 10, "y" => 10}
+    assert snapshot.boundaries == %{"x" => [0, 20], "y" => [0, 20]}
+    assert snapshot.vectors == %{"position" => ["x", "y"]}
     assert snapshot.reconciliation == :client_responsive
 
     assert snapshot.controls == %{
              "direction_keys" => %{
                type: "keyboard",
+               button_set: "arrows",
                enabled: false,
                resume_held_keys: false,
                inputs: [%{actor: "pilot", kind: "vector", name: "position"}]
              }
            }
+  end
+
+  test "connected actor snapshots serialize explicit keyboard and mouse button mappings" do
+    socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
+
+    socket =
+      LushView.lush(socket,
+        actors: [
+          pilot: [
+            attributes: %{
+              x: %{value: 4, change_rate_base: 10},
+              y: %{value: 6, change_rate_base: 10},
+              opacity: %{value: 0.8}
+            },
+            vectors: [position: [:x, :y]]
+          ]
+        ],
+        controls: [
+          move: [
+            type: :keyboard,
+            button_set: [
+              {"KeyI", :x, 0.75},
+              {{:mouse_button, :right}, :y, -0.5}
+            ],
+            inputs: [{:pilot, :vector, :position}]
+          ],
+          fade: [
+            type: :keyboard,
+            button_set: [{:Space, 0.25}],
+            inputs: [{:pilot, :attribute, :opacity}]
+          ],
+          generic: [type: :keyboard, inputs: [{:pilot, :attribute, :opacity}]]
+        ]
+      )
+
+    assert [["lush:actor_snapshot", snapshot]] = Phoenix.LiveView.Utils.get_push_events(socket)
+
+    assert snapshot.controls == %{
+             "move" => %{
+               type: "keyboard",
+               button_set: [
+                 %{key: "KeyI", dimension: "x", amount: 0.75},
+                 %{key: %{mouse_button: "right"}, dimension: "y", amount: -0.5}
+               ],
+               enabled: true,
+               resume_held_keys: true,
+               inputs: [%{actor: "pilot", kind: "vector", name: "position"}]
+             },
+             "fade" => %{
+               type: "keyboard",
+               button_set: [%{key: "Space", amount: 0.25}],
+               enabled: true,
+               resume_held_keys: true,
+               inputs: [%{actor: "pilot", kind: "attribute", name: "opacity"}]
+             },
+             "generic" => %{
+               type: "keyboard",
+               button_set: nil,
+               enabled: true,
+               resume_held_keys: true,
+               inputs: [%{actor: "pilot", kind: "attribute", name: "opacity"}]
+             }
+           }
+  end
+
+  test "trigger control starts server-selected courses in declaration order and rejects replayed requests" do
+    socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
+
+    first_course = %{
+      id: "first",
+      repeat: false,
+      steps: [LushView.action(:x, target: 20, milliseconds: 1_000)]
+    }
+
+    second_course = %{
+      id: "second",
+      repeat: false,
+      steps: [LushView.action(:x, target: 40, milliseconds: 1_000)]
+    }
+
+    socket =
+      LushView.lush(socket,
+        actors: [pilot: [attributes: %{x: %{value: 0, change_rate_base: 10}}]],
+        controls: [
+          sequence: [type: :trigger, courses: [{:pilot, first_course}, {:pilot, second_course}]]
+        ]
+      )
+
+    assert [["lush:actor_snapshot", snapshot]] = Phoenix.LiveView.Utils.get_push_events(socket)
+    control = snapshot.controls["sequence"]
+    assert control.input_index == 0
+    assert is_binary(control.course_id_prefix)
+    assert Enum.map(control.courses, & &1.actor) == ["pilot", "pilot"]
+    assert control.courses |> Enum.map(& &1.definition["id"]) == ["first", "second"]
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:halt, first_reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{"control" => "sequence", "input_index" => 1},
+               socket,
+               sampled_at + 10
+             )
+
+    assert first_reply.accepted
+    first = socket.private.lush_view.actors.pilot.active_course
+    assert first.id == "#{control.course_id_prefix}-1"
+    assert Keyword.fetch!(hd(hd(first.steps).actions).factors, :target) == 20
+
+    assert {:halt, second_reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{"control" => "sequence", "input_index" => 2},
+               socket,
+               sampled_at + 20
+             )
+
+    assert second_reply.accepted
+    second = socket.private.lush_view.actors.pilot.active_course
+    assert second.id == "#{control.course_id_prefix}-2"
+    assert Keyword.fetch!(hd(hd(second.steps).actions).factors, :target) == 40
+
+    assert {:halt, replay_reply, unchanged} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{"control" => "sequence", "input_index" => 2},
+               socket,
+               sampled_at + 30
+             )
+
+    refute replay_reply.accepted
+    assert replay_reply.reason == :stale_input_index
+    assert unchanged.private.lush_view.actors.pilot.active_course.id == second.id
+
+    assert {:halt, injected_reply, unchanged} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{
+                 "control" => "sequence",
+                 "input_index" => 3,
+                 "course" => %{"id" => "client-course", "steps" => []}
+               },
+               socket,
+               sampled_at + 30
+             )
+
+    refute injected_reply.accepted
+    assert injected_reply.reason == :client_course_not_allowed
+    assert unchanged.private.lush_view.actors.pilot.active_course.id == second.id
+
+    assert {:halt, gap_reply, with_gap} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{"control" => "sequence", "input_index" => 4},
+               socket,
+               sampled_at + 40
+             )
+
+    assert gap_reply.accepted
+
+    assert with_gap.private.lush_view.actors.pilot.active_course.id ==
+             "#{control.course_id_prefix}-4"
+
+    assert {:ok, disabled} = ActorRuntime.set_control_enabled(with_gap, :sequence, false)
+    refute disabled.private.lush_view.controls.sequence.enabled
+  end
+
+  test "mousemove target control starts a bounded target course at configured attribute rates" do
+    socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
+
+    socket =
+      LushView.lush(socket,
+        actors: [
+          pilot: [
+            attributes: %{
+              x: %{value: 10, change_rate_base: 20, boundaries: {0, 100}},
+              y: %{value: 10, change_rate_base: 10, boundaries: {0, 50}}
+            },
+            vectors: [position: [:x, :y]]
+          ]
+        ],
+        controls: [
+          pointer: [type: :mousemove, mode: :target, inputs: [{:pilot, :vector, :position}]]
+        ]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    [["lush:actor_snapshot", snapshot]] = Phoenix.LiveView.Utils.get_push_events(socket)
+    control = snapshot.controls["pointer"]
+    assert control.type == "mousemove"
+    assert control.mode == "target"
+    assert control.input_index == 0
+    assert is_binary(control.course_id_prefix)
+
+    assert {:halt, reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_pointer",
+               %{"control" => "pointer", "input_index" => 1, "point" => [80, 99]},
+               socket,
+               sampled_at
+             )
+
+    assert reply.accepted
+    course = socket.private.lush_view.actors.pilot.active_course
+    assert course.id == "#{control.course_id_prefix}-1"
+    assert course.origin == %{x: 10, y: 10}
+
+    distance = :math.sqrt(70 * 70 + 40 * 40)
+    socket = ActorRuntime.advance(socket, sampled_at + 1)
+    started = socket.private.lush_view.actors.pilot
+    assert_in_delta started.attributes.x.change_rate, 20 * 70 / distance, 1.0e-10
+    assert_in_delta started.attributes.y.change_rate, 10 * 40 / distance, 1.0e-10
+
+    socket = ActorRuntime.advance(socket, sampled_at + 1_000)
+    actor = socket.private.lush_view.actors.pilot
+    assert_in_delta actor.attributes.x.value, 10 + 20 * 70 / distance * 1.0, 1.0e-10
+    assert_in_delta actor.attributes.y.value, 10 + 10 * 40 / distance * 1.0, 1.0e-10
+
+    socket = ActorRuntime.advance(socket, sampled_at + 5_000)
+    actor = socket.private.lush_view.actors.pilot
+    assert actor.attributes.x.value == 80
+    assert_in_delta actor.attributes.y.value, 10 + 10 * 40 / distance * 5.0, 1.0e-10
+
+    socket = ActorRuntime.advance(socket, sampled_at + 9_000)
+    actor = socket.private.lush_view.actors.pilot
+    assert actor.attributes.x.value == 80
+    assert actor.attributes.y.value == 50
+    assert actor.active_course_completed?
+    assert actor.active_course.progress.completed?
+  end
+
+  test "mousemove displacement applies scene deltas within boundaries and invalidates the active course" do
+    socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
+
+    socket =
+      LushView.lush(socket,
+        actors: [
+          pilot: [
+            attributes: %{
+              x: %{value: 90, change_rate_base: 20, boundaries: {0, 100}},
+              y: %{value: 5, change_rate_base: 10, boundaries: {-10, 10}}
+            },
+            vectors: [position: [:x, :y]]
+          ]
+        ],
+        controls: [
+          pointer: [
+            type: :mousemove,
+            mode: :displacement,
+            inputs: [{:pilot, :vector, :position}]
+          ]
+        ]
+      )
+
+    [["lush:actor_snapshot", snapshot]] = Phoenix.LiveView.Utils.get_push_events(socket)
+    pointer_control = snapshot.controls["pointer"]
+    assert pointer_control.mode == "displacement"
+    assert pointer_control.input_index == 0
+    assert is_binary(pointer_control.course_id_prefix)
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:ok, socket} =
+             LushView.set_action_course(
+               socket,
+               :pilot,
+               %{
+                 id: "active-before-pointer",
+                 repeat: false,
+                 steps: [LushView.action(:x, target: 0, base_rate: 1)]
+               },
+               sampled_at
+             )
+
+    assert {:halt, reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_pointer",
+               %{"control" => "pointer", "input_index" => 1, "delta" => [50, -30]},
+               socket,
+               sampled_at + 1_000
+             )
+
+    assert reply.accepted
+    actor = socket.private.lush_view.actors.pilot
+    assert actor.attributes.x.value == 100
+    assert actor.attributes.y.value == -10
+    assert is_nil(actor.active_course)
+    assert actor.active_course_completed?
+    assert actor.attributes.x.change_rate == 0
+    assert actor.attributes.y.change_rate == 0
+  end
+
+  test "pointer controls reject malformed inputs without consuming the sequence index" do
+    socket = %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}}}
+
+    socket =
+      LushView.lush(socket,
+        actors: [
+          pilot: [
+            attributes: %{
+              x: %{value: 0, change_rate_base: 10, boundaries: {0, 100}},
+              y: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}
+            },
+            vectors: [position: [:x, :y]]
+          ]
+        ],
+        controls: [
+          pointer: [type: :mousemove, mode: :target, inputs: [{:pilot, :vector, :position}]]
+        ]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:halt, rejected, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_pointer",
+               %{"control" => "pointer", "input_index" => 1, "delta" => [1, 1]},
+               socket,
+               sampled_at
+             )
+
+    refute rejected.accepted
+    assert rejected.reason == :invalid_pointer_coordinates
+
+    assert {:halt, accepted, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_pointer",
+               %{"control" => "pointer", "input_index" => 1, "point" => [20, 30]},
+               socket,
+               sampled_at
+             )
+
+    assert accepted.accepted
+
+    assert {:halt, stale, unchanged} =
+             ActorRuntime.handle_event_at(
+               "lush:control_pointer",
+               %{"control" => "pointer", "input_index" => 1, "point" => [40, 50]},
+               socket,
+               sampled_at
+             )
+
+    refute stale.accepted
+    assert stale.reason == :stale_input_index
+
+    assert unchanged.private.lush_view.actors.pilot.active_course.id ==
+             socket.private.lush_view.actors.pilot.active_course.id
   end
 
   test "control inputs validate bindings and derive normalized rates from configured bases" do
@@ -858,7 +1248,11 @@ defmodule LushView.ActorRuntimeTest do
 
     {:ok, active_course} =
       ActionCourse.start_course(
-        %{id: "course-1", steps: [LushView.action(:x, add: 0, milliseconds: 10_000)], repeat: false},
+        %{
+          id: "course-1",
+          steps: [LushView.action(:x, add: 0, milliseconds: 10_000)],
+          repeat: false
+        },
         actor.attributes,
         actor.attributes.x.sampled_at
       )
@@ -1011,16 +1405,17 @@ defmodule LushView.ActorRuntimeTest do
 
     actors =
       if Keyword.get(options, :include_drone?, false) do
-        actors ++ [
-          drone: [
-            attributes: %{y: %{value: 0}},
-            initial_course: %{
-              id: "drone-course",
-              steps: [LushView.action(:y, add: 100, milliseconds: 1_000)],
-              repeat: true
-            }
+        actors ++
+          [
+            drone: [
+              attributes: %{y: %{value: 0}},
+              initial_course: %{
+                id: "drone-course",
+                steps: [LushView.action(:y, add: 100, milliseconds: 1_000)],
+                repeat: true
+              }
+            ]
           ]
-        ]
       else
         actors
       end

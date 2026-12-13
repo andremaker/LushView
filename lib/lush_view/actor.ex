@@ -56,7 +56,11 @@ defmodule LushView.Actor do
     if is_nil(initial_course) do
       normalized
     else
-      Map.put(normalized, :initial_course, ActionCourse.validate_course!(initial_course, attributes))
+      Map.put(
+        normalized,
+        :initial_course,
+        ActionCourse.validate_course!(initial_course, attributes)
+      )
     end
   end
 
@@ -153,19 +157,268 @@ defmodule LushView.Actor do
       unless is_boolean(resume_held_keys),
         do: fail!("#{path}.resume_held_keys", "must be a boolean")
 
-      inputs = Map.get(options, :inputs)
-
-      unless is_list(inputs) and inputs != [],
-        do: fail!("#{path}.inputs", "must be a nonempty list of inputs")
-
-      Enum.each(inputs, &validate_binding!(&1, actors, path))
-
       options =
         options |> Map.put(:enabled, enabled) |> Map.put(:resume_held_keys, resume_held_keys)
+
+      options = normalize_control_type!(type, options, actors, path)
 
       Map.put(normalized, name, options)
     end)
   end
+
+  defp normalize_control_type!(:trigger, options, actors, path) do
+    courses = Map.get(options, :courses)
+
+    unless is_list(courses) and courses != [],
+      do: fail!("#{path}.courses", "must be a nonempty list of {actor, course_definition} pairs")
+
+    courses = Enum.map(courses, &normalize_trigger_course!(&1, actors, path))
+    options |> Map.put(:courses, courses) |> Map.put(:inputs, [])
+  end
+
+  defp normalize_control_type!(:mousemove, options, actors, path) do
+    mode = Map.get(options, :mode)
+
+    unless mode in [:target, :displacement],
+      do: fail!("#{path}.mode", "must be :target or :displacement")
+
+    inputs = Map.get(options, :inputs)
+
+    unless is_list(inputs) and length(inputs) == 1,
+      do: mouse_vector_binding_error!(path)
+
+    [binding] = inputs
+    validate_binding!(binding, actors, path)
+
+    case binding do
+      {actor, :vector, vector} ->
+        members = actors |> Map.fetch!(actor) |> Map.fetch!(:vectors) |> Map.fetch!(vector)
+        unless length(members) == 2, do: mouse_vector_binding_error!(path)
+
+      _other ->
+        mouse_vector_binding_error!(path)
+    end
+
+    options |> Map.put(:mode, mode) |> Map.put(:inputs, inputs)
+  end
+
+  defp normalize_control_type!(:keyboard, options, actors, path) do
+    inputs = normalize_control_inputs!(Map.get(options, :inputs), actors, path)
+
+    button_set =
+      case Map.fetch(options, :button_set) do
+        {:ok, configured} -> normalize_button_set!(configured, inputs, actors, path)
+        :error -> default_button_set(inputs, actors)
+      end
+
+    options |> Map.put(:inputs, inputs) |> Map.put(:button_set, button_set)
+  end
+
+  defp normalize_control_type!(_type, options, actors, path) do
+    inputs = normalize_control_inputs!(Map.get(options, :inputs), actors, path)
+
+    if Map.has_key?(options, :button_set),
+      do: fail!("#{path}.button_set", "is only valid for :keyboard controls")
+
+    Map.put(options, :inputs, inputs)
+  end
+
+  defp default_button_set(inputs, actors) do
+    compatible_vectors =
+      Enum.filter(inputs, fn
+        {actor, :vector, vector} ->
+          length(Map.fetch!(Map.fetch!(actors, actor).vectors, vector)) == 2
+
+        _other ->
+          false
+      end)
+
+    case compatible_vectors do
+      [_single_vector] -> :arrows
+      _no_unique_default -> nil
+    end
+  end
+
+  defp normalize_control_inputs!(inputs, actors, path) do
+    unless is_list(inputs) and inputs != [],
+      do: fail!("#{path}.inputs", "must be a nonempty list of inputs")
+
+    Enum.each(inputs, &validate_binding!(&1, actors, path))
+    inputs
+  end
+
+  defp normalize_trigger_course!({actor, definition}, actors, path)
+       when is_atom(actor) and is_map(definition) do
+    actor_config =
+      Map.get(actors, actor) ||
+        fail!("#{path}.courses", "references unknown actor #{inspect(actor)}")
+
+    {actor, ActionCourse.validate_course!(definition, actor_config.attributes)}
+  end
+
+  defp normalize_trigger_course!(_course, _actors, path),
+    do: fail!("#{path}.courses", "each entry must be an {actor, course_definition} pair")
+
+  defp mouse_vector_binding_error!(path),
+    do:
+      fail!(
+        "#{path}.inputs",
+        "must contain one vector binding containing exactly two attributes"
+      )
+
+  defp normalize_button_set!(scheme, inputs, actors, path)
+       when scheme in [:arrows, :wasd] do
+    vector_inputs = Enum.filter(inputs, fn {_actor, type, _name} -> type == :vector end)
+
+    compatible_vectors =
+      Enum.filter(vector_inputs, fn {actor, :vector, vector} ->
+        length(Map.fetch!(Map.fetch!(actors, actor).vectors, vector)) == 2
+      end)
+
+    case compatible_vectors do
+      [_single_vector] ->
+        scheme
+
+      [] ->
+        fail!(
+          "#{path}.button_set",
+          "#{inspect(scheme)} requires one declared two-dimension vector input"
+        )
+
+      _multiple_vectors ->
+        fail!(
+          "#{path}.button_set",
+          "#{inspect(scheme)} is ambiguous across declared vector inputs"
+        )
+    end
+  end
+
+  defp normalize_button_set!(bindings, inputs, actors, path)
+       when is_list(bindings) and bindings != [] do
+    normalized = Enum.map(bindings, &normalize_button_binding!(&1, inputs, actors, path))
+
+    duplicates =
+      normalized
+      |> Enum.map(fn
+        {key, _amount} -> {:scalar, key}
+        {key, dimension, _amount} -> {:vector, key, dimension}
+      end)
+
+    case Enum.find(duplicates, &(Enum.count(duplicates, fn duplicate -> duplicate == &1 end) > 1)) do
+      nil ->
+        normalized
+
+      {:scalar, key} ->
+        fail!("#{path}.button_set", "contains duplicate scalar key mapping #{inspect(key)}")
+
+      {:vector, key, dimension} ->
+        fail!(
+          "#{path}.button_set",
+          "contains duplicate key/dimension mapping #{inspect(key)}/#{inspect(dimension)}"
+        )
+    end
+  end
+
+  defp normalize_button_set!(_bindings, _inputs, _actors, path),
+    do:
+      fail!(
+        "#{path}.button_set",
+        "must be :arrows, :wasd, or a nonempty list of key mappings"
+      )
+
+  defp normalize_button_binding!({key, amount}, inputs, _actors, path) do
+    key = normalize_button_key!(key, path)
+    validate_button_key!(key, amount, path)
+
+    scalar_inputs = Enum.filter(inputs, fn {_actor, type, _name} -> type == :attribute end)
+
+    case scalar_inputs do
+      [_single_scalar] ->
+        {key, amount}
+
+      [] ->
+        fail!("#{path}.button_set", "scalar key mapping requires a declared scalar input")
+
+      _multiple_scalars ->
+        fail!("#{path}.button_set", "scalar key mapping is ambiguous across declared inputs")
+    end
+  end
+
+  defp normalize_button_binding!({key, dimension, amount}, inputs, actors, path) do
+    key = normalize_button_key!(key, path)
+    validate_button_key!(key, amount, path)
+    dimension = declared_dimension!(dimension, path)
+
+    matching_vectors =
+      Enum.filter(inputs, fn
+        {actor, :vector, vector} ->
+          dimension in Map.fetch!(Map.fetch!(actors, actor).vectors, vector)
+
+        _other ->
+          false
+      end)
+
+    case matching_vectors do
+      [_single_vector] ->
+        {key, dimension, amount}
+
+      [] ->
+        fail!(
+          "#{path}.button_set",
+          "dimension #{inspect(dimension)} is not a member of a declared vector input"
+        )
+
+      _multiple_vectors ->
+        fail!(
+          "#{path}.button_set",
+          "vector dimension #{inspect(dimension)} is ambiguous across declared inputs"
+        )
+    end
+  end
+
+  defp normalize_button_binding!(_binding, _inputs, _actors, path),
+    do:
+      fail!("#{path}.button_set", "each entry must be {key, amount} or {key, dimension, amount}")
+
+  defp normalize_button_key!(key, _path) when is_atom(key), do: Atom.to_string(key)
+  defp normalize_button_key!(key, _path) when is_binary(key), do: key
+
+  defp normalize_button_key!({:mouse_button, button}, _path)
+       when button in [:left, :middle, :right],
+       do: {:mouse_button, button}
+
+  defp normalize_button_key!({:mouse_button, _button}, path),
+    do: fail!("#{path}.button_set", "mouse button key must be :left, :middle, or :right")
+
+  defp normalize_button_key!(_key, path),
+    do:
+      fail!(
+        "#{path}.button_set",
+        "key must be a nonempty string, atom, or tagged mouse button"
+      )
+
+  defp validate_button_key!(key, amount, path) do
+    if key == "", do: fail!("#{path}.button_set", "key must be a nonempty string or atom")
+
+    unless finite_number?(amount) and amount >= -1 and amount <= 1 do
+      fail!("#{path}.button_set", "amount must be a finite number between -1 and 1")
+    end
+  end
+
+  defp declared_dimension!(dimension, _path) when is_atom(dimension), do: dimension
+
+  defp declared_dimension!(dimension, path) when is_binary(dimension) do
+    String.to_existing_atom(dimension)
+  rescue
+    ArgumentError -> fail!("#{path}.button_set", "unknown vector dimension #{inspect(dimension)}")
+  end
+
+  defp declared_dimension!(dimension, path),
+    do:
+      fail!(
+        "#{path}.button_set",
+        "dimension must be an atom or string, got #{inspect(dimension)}"
+      )
 
   defp validate_binding!({actor, type, name}, actors, path)
        when is_atom(actor) and type in @target_types and is_atom(name) do

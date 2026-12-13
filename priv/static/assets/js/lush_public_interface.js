@@ -13,6 +13,7 @@ export function installLushPublicInterface(windowRef = globalThis.window) {
 
   const views = new Map()
   const listeners = new Map()
+  const controlHandlers = new Map()
 
   function publicActor(entry) {
     const state = entry.readState?.(performance.now()) ?? entry.state
@@ -67,6 +68,24 @@ export function installLushPublicInterface(windowRef = globalThis.window) {
     listeners.get(type)?.delete(listener)
   }
 
+  function routeControl(method, name, args, within) {
+    if (typeof name !== "string" || name.length === 0) {
+      return {accepted: false, reason: "invalid_control"}
+    }
+
+    const matches = []
+    for (const [root, handlers] of controlHandlers) {
+      if (within && root !== within) continue
+      if (typeof handlers[method] !== "function") continue
+      if (typeof handlers.supports === "function" && !handlers.supports(method, name)) continue
+      matches.push(handlers)
+    }
+
+    if (matches.length === 0) return {accepted: false, reason: "unknown_control"}
+    if (matches.length > 1) return {accepted: false, reason: "ambiguous"}
+    return matches[0][method](name, ...args)
+  }
+
   const api = Object.freeze({
     version: 1,
     actors: Object.freeze({
@@ -79,6 +98,17 @@ export function installLushPublicInterface(windowRef = globalThis.window) {
       },
     }),
     events: Object.freeze({on, off}),
+    controls: Object.freeze({
+      trigger(name, {within} = {}) {
+        return routeControl("trigger", name, [], within)
+      },
+      input(name, actor, input, {within} = {}) {
+        return routeControl("input", name, [actor, input], within)
+      },
+      pointer(name, movement, {within} = {}) {
+        return routeControl("pointer", name, [movement], within)
+      },
+    }),
   })
 
   Object.defineProperty(windowRef, "LushView", {
@@ -87,8 +117,24 @@ export function installLushPublicInterface(windowRef = globalThis.window) {
     configurable: true,
     writable: false,
   })
-  interfaces.set(windowRef, {api, views, emit})
+  interfaces.set(windowRef, {api, views, listeners, controlHandlers, emit})
   return api
+}
+
+export function registerControlHandlers(windowRef, root, handlers) {
+  installLushPublicInterface(windowRef)
+  if (!root || (typeof root !== "object" && typeof root !== "function")) {
+    throw new TypeError("control handlers require a LiveView root")
+  }
+  if (!handlers || typeof handlers !== "object" || Array.isArray(handlers)) {
+    throw new TypeError("control handlers must be a map")
+  }
+
+  const registry = interfaces.get(windowRef)
+  registry.controlHandlers.set(root, handlers)
+  return () => {
+    if (registry.controlHandlers.get(root) === handlers) registry.controlHandlers.delete(root)
+  }
 }
 
 export function publishActorState(windowRef, root, actorName, readState, details = {}) {
@@ -130,6 +176,7 @@ export function removeActorView(windowRef, root) {
   const actors = registry?.views.get(root)
   if (!actors) return
   registry.views.delete(root)
+  registry.controlHandlers.delete(root)
   for (const name of actors.keys()) registry.emit("actor:remove", {root, name})
 }
 
