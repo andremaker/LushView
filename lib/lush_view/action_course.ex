@@ -1,269 +1,563 @@
 defmodule LushView.ActionCourse do
   @moduledoc """
-  Builds and deterministically samples timestamped, repeating action courses.
+  Describes and samples ordered action courses over named numeric attributes.
 
-  Positions are pixel coordinates, durations are milliseconds, and sampled
-  velocities are pixels per second. Action courses are plain maps so their public
-  representation can be serialized as `data-lush-action-course` JSON.
+  Courses contain sequential steps. A step is one action or a group of
+  concurrent actions. Each action supplies two factor entries from distinct
+  categories among rate, amount, and time; the remaining category is derived.
   """
 
-  @type point :: [number()]
-  @type action ::
-          %{
-            required(:to) => point(),
-            required(:duration_ms) => number(),
-            optional(:ramp_ms) => number()
-          }
-          | %{required(:pause_ms) => number()}
-  @type action_course :: %{
-          id: String.t(),
-          started_at: number(),
-          origin: point(),
-          actions: [map()],
-          repeat: boolean()
-        }
+  @factor_categories %{
+    add: :amount,
+    target: :amount,
+    rate: :rate,
+    base_rate: :rate,
+    milliseconds: :time
+  }
 
-  @doc "Builds and validates an action course from keyword options or a map."
-  @spec new(keyword() | map()) :: {:ok, action_course()} | {:error, atom()}
-  def new(options) when is_list(options), do: options |> Map.new() |> new()
+  @doc "Builds one declarative action from an attribute and two factor keywords."
+  def action(attribute, factors, options \\ [])
 
-  def new(options) when is_map(options) do
-    id = value(options, :id)
-    started_at = value(options, :started_at)
-    origin = value(options, :origin)
-    actions = value(options, :actions)
-    repeat = value(options, :repeat, true)
+  def action(attribute, factors, options)
+      when is_atom(attribute) and is_list(factors) and is_list(options) do
+    unless Keyword.keyword?(factors),
+      do: raise(ArgumentError, "action factors must be a keyword list")
 
-    with :ok <- validate_id(id),
-         :ok <- validate_time(started_at),
-         :ok <- validate_point(origin),
-         :ok <- validate_repeat(repeat),
-         {:ok, normalized_actions, endpoint} <- normalize_actions(actions, origin),
-         :ok <- validate_closed_loop(repeat, origin, endpoint) do
-      {:ok,
-       %{
-         id: id,
-         started_at: started_at,
-         origin: origin,
-         actions: normalized_actions,
-         repeat: repeat
-       }}
-    end
-  end
+    unless Keyword.keyword?(options),
+      do: raise(ArgumentError, "action options must be a keyword list")
 
-  def new(_options), do: {:error, :invalid_action_course}
+    validate_factors!(factors)
+    reject_duplicate_keys!(options, "action options")
+    validate_action_options!(options)
 
-  @doc "Builds an action course or raises `ArgumentError` when its definition is invalid."
-  @spec new!(keyword() | map()) :: action_course()
-  def new!(options) do
-    case new(options) do
-      {:ok, action_course} -> action_course
-      {:error, reason} -> raise ArgumentError, "invalid action course: #{reason}"
-    end
-  end
-
-  @doc "Returns JSON-ready string keys and string-keyed action fields."
-  @spec to_json_map(action_course()) :: map()
-  def to_json_map(action_course) do
     %{
-      "id" => action_course.id,
-      "started_at" => action_course.started_at,
-      "origin" => action_course.origin,
-      "actions" => Enum.map(action_course.actions, &json_action/1),
-      "repeat" => action_course.repeat
+      __lush_action__: true,
+      attribute: attribute,
+      factors: factors,
+      options: options
     }
   end
 
-  @doc "Samples an action course at absolute server monotonic time in milliseconds."
-  @spec sample(action_course(), number()) :: %{
-          position: point(),
-          velocity: point(),
-          completed?: boolean()
-        }
-  def sample(%{origin: origin, actions: actions, started_at: started_at, repeat: repeat}, now_ms)
+  def action(_attribute, _factors, _options),
+    do: raise(ArgumentError, "action expects an atom attribute and two factor keywords")
+
+  @doc "Builds a concurrent step from a nonempty list of actions."
+  def step(actions, options \\ [])
+
+  def step(actions, options) when is_list(actions) and actions != [] and is_list(options) do
+    unless Enum.all?(actions, &action_descriptor?/1),
+      do: raise(ArgumentError, "step expects a nonempty list of action descriptors")
+
+    unless Keyword.keyword?(options),
+      do: raise(ArgumentError, "step options must be a keyword list")
+
+    reject_duplicate_keys!(options, "step options")
+    reject_unknown_options!(options, [:completion], "step options")
+    completion = Keyword.get(options, :completion, :all)
+
+    unless completion in [:all, :any],
+      do: raise(ArgumentError, "step completion must be :all or :any")
+
+    %{__lush_step__: true, actions: actions, completion: completion}
+  end
+
+  def step(_actions, _options),
+    do: raise(ArgumentError, "step expects a nonempty list of action descriptors")
+
+  @doc false
+  def validate_course!(definition, attributes) when is_map(definition) and is_map(attributes) do
+    id = value(definition, :id)
+    repeat = value(definition, :repeat, true)
+    steps = value(definition, :steps)
+
+    unless is_binary(id) and byte_size(id) in 1..128,
+      do: raise(ArgumentError, "action course id must be a nonempty string up to 128 bytes")
+
+    unless is_boolean(repeat), do: raise(ArgumentError, "action course repeat must be a boolean")
+
+    unless is_list(steps) and steps != [],
+      do: raise(ArgumentError, "action course steps must be a nonempty list")
+
+    normalized = Enum.map(steps, &normalize_step!(&1, attributes))
+
+    %{
+      id: id,
+      repeat: repeat,
+      steps: normalized
+    }
+  end
+
+  def validate_course!(_definition, _attributes),
+    do: raise(ArgumentError, "action course must be a map")
+
+  @doc false
+  def start_course(definition, attributes, started_at)
+      when is_map(definition) and is_map(attributes) and is_number(started_at) do
+    course = validate_course!(definition, attributes)
+    origin = Map.new(attributes, fn {name, config} -> {name, config.value} end)
+
+    boundaries =
+      Map.new(attributes, fn {name, config} -> {name, Map.get(config, :boundaries)} end)
+
+    base_rates =
+      Map.new(attributes, fn {name, config} -> {name, Map.get(config, :change_rate_base)} end)
+
+    {:ok,
+     Map.merge(course, %{
+       origin: origin,
+       boundaries: boundaries,
+       base_rates: base_rates,
+       started_at: started_at,
+       progress: %{
+         sampled_at: started_at,
+         step_index: 0,
+         step_elapsed_ms: 0,
+         resolved_actions: nil,
+         cycle: 0,
+         zero_duration_steps: 0,
+         completed?: false
+       }
+     })}
+  rescue
+    error in ArgumentError -> {:error, error.message}
+  end
+
+  def start_course(_definition, _attributes, _started_at), do: {:error, "invalid action course"}
+
+  @doc false
+  def sample_course(
+        %{origin: origin, steps: steps, repeat: repeat, started_at: started_at} = course,
+        now_ms
+      )
       when is_number(now_ms) do
-    elapsed_ms = now_ms - started_at
-    duration_ms = Enum.reduce(actions, 0, &(&1.duration_ms + &2))
+    elapsed_ms = max(now_ms - started_at, 0)
 
-    cond do
-      elapsed_ms <= 0 ->
-        result(origin, [0.0, 0.0], false)
-
-      duration_ms == 0 ->
-        result(endpoint(actions, origin), [0.0, 0.0], not repeat)
-
-      repeat ->
-        sample_at(actions, origin, rem_float(elapsed_ms, duration_ms))
-
-      elapsed_ms >= duration_ms ->
-        result(endpoint(actions, origin), [0.0, 0.0], true)
-
-      true ->
-        sample_at(actions, origin, elapsed_ms)
+    if repeat do
+      sample_repeating_cycle(steps, origin, elapsed_ms, elapsed_ms, course)
+    else
+      {values, rates, _remaining, completed?} = run_steps(steps, origin, elapsed_ms, course)
+      %{values: values, change_rates: rates, completed?: completed?}
     end
   end
 
-  def sample(_action_course, _now_ms), do: raise(ArgumentError, "now_ms must be a number")
+  def sample_course(_course, _now_ms), do: raise(ArgumentError, "now_ms must be a number")
 
-  defp sample_at(actions, origin, elapsed_ms) do
-    {position, velocity, _remaining} =
-      Enum.reduce_while(actions, {origin, [0.0, 0.0], elapsed_ms}, fn action,
-                                                                      {position, _velocity,
-                                                                       remaining} ->
-        if remaining < action.duration_ms do
-          {:halt, sample_action(action, position, remaining)}
-        else
-          {:cont, {action_endpoint(action, position), [0.0, 0.0], remaining - action.duration_ms}}
-        end
-      end)
+  @doc false
+  def advance_course(course, current_values, now_ms)
+      when is_map(course) and is_map(current_values) and is_number(now_ms) do
+    progress = course.progress
+    effective_now = max(now_ms, progress.sampled_at)
+    elapsed_ms = effective_now - progress.sampled_at
 
-    result(position, velocity, false)
+    {values, change_rates, progress} =
+      advance_progress(course, current_values, elapsed_ms, progress)
+
+    progress = %{progress | sampled_at: effective_now}
+    course = Map.put(course, :progress, progress)
+
+    %{
+      values: values,
+      change_rates: change_rates,
+      completed?: progress.completed?,
+      course: course
+    }
   end
 
-  defp sample_action(%{type: :pause}, position, _elapsed_ms),
-    do: {position, [0.0, 0.0], 0}
+  def advance_course(_course, _current_values, _now_ms),
+    do: raise(ArgumentError, "invalid action course advancement arguments")
 
-  defp sample_action(
-         %{type: :leg, to: target, duration_ms: duration_ms, ramp_ms: ramp_ms},
-         origin,
-         elapsed_ms
-       ) do
-    {offset, speed} = leg_sample(origin, target, duration_ms, ramp_ms, elapsed_ms)
-    {offset, speed, 0}
+  @doc false
+  def course_to_json_map(course) do
+    %{
+      "id" => course.id,
+      "started_at" => course.started_at,
+      "origin" => string_keys(course.origin),
+      "repeat" => course.repeat,
+      "steps" => Enum.map(course.steps, &step_json/1)
+    }
   end
 
-  defp leg_sample(origin, target, duration_ms, ramp_ms, elapsed_ms) do
-    dx = Enum.at(target, 0) - Enum.at(origin, 0)
-    dy = Enum.at(target, 1) - Enum.at(origin, 1)
-    seconds = elapsed_ms / 1000
-    duration_s = duration_ms / 1000
-    ramp_s = ramp_ms / 1000
+  defp sample_repeating_cycle(steps, values, remaining, previous_remaining, course) do
+    {next_values, rates, remaining, finished?} = run_steps(steps, values, remaining, course)
 
     cond do
-      dx == 0 and dy == 0 ->
-        {target, [0.0, 0.0]}
+      not finished? ->
+        %{values: next_values, change_rates: rates, completed?: false}
 
-      ramp_s == 0 ->
-        fraction = min(max(seconds / duration_s, 0), 1)
-        {point_lerp(origin, target, fraction), [dx / duration_s, dy / duration_s]}
+      remaining == previous_remaining ->
+        # A zero-duration cycle cannot consume elapsed time; treat it as inert
+        # so the runtime does not keep scheduling ticks for a course that cannot advance.
+        %{values: next_values, change_rates: zero_rates(next_values), completed?: true}
+
+      remaining <= 0 ->
+        %{values: next_values, change_rates: zero_rates(next_values), completed?: false}
 
       true ->
-        fraction_speed = 1 / (duration_s - ramp_s)
-
-        {fraction, fraction_velocity} =
-          cond do
-            seconds < ramp_s ->
-              {fraction_speed * seconds * seconds / (2 * ramp_s),
-               fraction_speed * seconds / ramp_s}
-
-            seconds <= duration_s - ramp_s ->
-              {fraction_speed * (seconds - ramp_s / 2), fraction_speed}
-
-            true ->
-              remaining_s = duration_s - seconds
-
-              {1 - fraction_speed * remaining_s * remaining_s / (2 * ramp_s),
-               fraction_speed * remaining_s / ramp_s}
-          end
-
-        fraction = min(max(fraction, 0), 1)
-        {point_lerp(origin, target, fraction), [dx * fraction_velocity, dy * fraction_velocity]}
+        sample_repeating_cycle(steps, next_values, remaining, remaining, course)
     end
   end
 
-  defp normalize_actions(actions, origin) when is_list(actions) and actions != [] do
-    Enum.reduce_while(actions, {:ok, [], origin}, fn action, {:ok, normalized, position} ->
-      case normalize_action(action, position) do
-        {:ok, normalized_action, next_position} ->
-          {:cont, {:ok, [normalized_action | normalized], next_position}}
+  defp run_steps([], values, remaining, _course),
+    do: {values, zero_rates(values), remaining, true}
 
-        error ->
-          {:halt, error}
+  defp run_steps([step | rest], values, remaining, course) do
+    resolved = Enum.map(step.actions, &resolve_action!(&1, values, course))
+    durations = Enum.map(resolved, & &1.duration_ms)
+    step_duration = if step.completion == :all, do: Enum.max(durations), else: Enum.min(durations)
+
+    if step_duration == 0 do
+      run_steps(rest, values, remaining, course)
+    else
+      elapsed = min(remaining, step_duration)
+      {next_values, rates} = sample_actions(resolved, values, elapsed, course)
+
+      if remaining < step_duration do
+        {next_values, rates, 0, false}
+      else
+        run_steps(rest, next_values, remaining - step_duration, course)
       end
+    end
+  end
+
+  defp advance_progress(course, values, remaining_ms, progress) do
+    cond do
+      progress.completed? ->
+        {values, zero_rates(values), progress}
+
+      is_nil(progress.resolved_actions) ->
+        step = Enum.at(course.steps, progress.step_index)
+        resolved = Enum.map(step.actions, &resolve_action!(&1, values, course))
+        duration = step_duration(step, resolved)
+        progress = Map.put(progress, :resolved_actions, resolved)
+
+        if duration == 0 do
+          progress = Map.update!(progress, :zero_duration_steps, &(&1 + 1))
+          finish_progress_step(course, values, remaining_ms, progress)
+        else
+          advance_progress_step(course, values, remaining_ms, progress, duration)
+        end
+
+      true ->
+        step = Enum.at(course.steps, progress.step_index)
+        duration = step_duration(step, progress.resolved_actions)
+        advance_progress_step(course, values, remaining_ms, progress, duration)
+    end
+  end
+
+  defp advance_progress_step(course, values, remaining_ms, progress, duration) do
+    available_ms = duration - progress.step_elapsed_ms
+    elapsed_ms = min(remaining_ms, available_ms)
+    next_elapsed_ms = progress.step_elapsed_ms + elapsed_ms
+
+    {values, change_rates} =
+      advance_resolved_actions(
+        progress.resolved_actions,
+        values,
+        progress.step_elapsed_ms,
+        next_elapsed_ms,
+        course
+      )
+    progress = %{progress | step_elapsed_ms: next_elapsed_ms, zero_duration_steps: 0}
+
+    if next_elapsed_ms >= duration do
+      finish_progress_step(course, values, remaining_ms - elapsed_ms, progress)
+    else
+      {values, change_rates, progress}
+    end
+  end
+
+  defp finish_progress_step(course, values, remaining_ms, progress) do
+    next_step_index = progress.step_index + 1
+
+    cond do
+      next_step_index < length(course.steps) ->
+        next_progress = reset_progress_step(progress, next_step_index)
+        advance_progress(course, values, remaining_ms, next_progress)
+
+      not course.repeat ->
+        {values, zero_rates(values), %{progress | completed?: true}}
+
+      progress.zero_duration_steps >= length(course.steps) ->
+        {values, zero_rates(values), %{progress | completed?: true}}
+
+      true ->
+        next_progress =
+          progress
+          |> reset_progress_step(0)
+          |> Map.update!(:cycle, &(&1 + 1))
+
+        advance_progress(course, values, remaining_ms, next_progress)
+    end
+  end
+
+  defp reset_progress_step(progress, step_index) do
+    %{
+      progress
+      | step_index: step_index,
+        step_elapsed_ms: 0,
+        resolved_actions: nil
+    }
+  end
+
+  defp step_duration(step, actions) do
+    durations = Enum.map(actions, & &1.duration_ms)
+    if step.completion == :all, do: Enum.max(durations), else: Enum.min(durations)
+  end
+
+  defp advance_resolved_actions(actions, values, elapsed_before, elapsed_after, course) do
+    Enum.reduce(actions, {values, zero_rates(values)}, fn action, {next_values, rates} ->
+      attribute = action.attribute
+      value = Map.fetch!(next_values, attribute)
+      action_elapsed_before = min(elapsed_before, action.duration_ms)
+      action_elapsed_after = min(elapsed_after, action.duration_ms)
+      action_elapsed = max(action_elapsed_after - action_elapsed_before, 0)
+      projected = value + action.rate * action_elapsed / 1000
+      bounds = Map.get(course.boundaries, attribute)
+      {value, rate} = constrain(projected, action.rate, bounds)
+      rate = if elapsed_after >= action.duration_ms, do: 0, else: rate
+
+      {Map.put(next_values, attribute, value), Map.put(rates, attribute, rate)}
     end)
-    |> case do
-      {:ok, normalized, endpoint} -> {:ok, Enum.reverse(normalized), endpoint}
-      error -> error
+  end
+
+  defp resolve_action!(action, values, course) do
+    attribute = action.attribute
+    current = Map.fetch!(values, attribute)
+    factors = Map.new(action.factors)
+    amount_key = Enum.find([:add, :target], &Map.has_key?(factors, &1))
+    rate_key = Enum.find([:rate, :base_rate], &Map.has_key?(factors, &1))
+
+    amount =
+      case amount_key do
+        :add -> Map.fetch!(factors, :add)
+        :target -> Map.fetch!(factors, :target) - current
+        nil -> nil
+      end
+
+    rate =
+      case rate_key do
+        :rate -> Map.fetch!(factors, :rate)
+        :base_rate -> Map.fetch!(course.base_rates, attribute) * Map.fetch!(factors, :base_rate)
+        nil -> nil
+      end
+
+    duration = Map.get(factors, :milliseconds)
+
+    {amount, rate, duration} = derive_factors(amount, rate, duration)
+    boundary_policy = Keyword.get(action.options, :on_boundary, :clamp)
+    bounds = Map.get(course.boundaries, attribute)
+
+    boundary_time =
+      if boundary_policy == :stop_action,
+        do: time_to_boundary(current, rate, bounds)
+
+    duration = if is_number(boundary_time), do: min(duration, boundary_time), else: duration
+
+    %{
+      attribute: attribute,
+      amount: amount,
+      rate: rate,
+      duration_ms: duration,
+      boundary_policy: boundary_policy
+    }
+  end
+
+  defp derive_factors(amount, _rate, duration) when not is_nil(amount) and not is_nil(duration) do
+    ensure_finite!(amount, "amount")
+    ensure_positive_time!(duration)
+    {amount, amount * 1000 / duration, duration}
+  end
+
+  defp derive_factors(_amount, rate, duration) when not is_nil(rate) and not is_nil(duration) do
+    ensure_finite!(rate, "rate")
+    ensure_positive_time!(duration)
+    {rate * duration / 1000, rate, duration}
+  end
+
+  defp derive_factors(amount, rate, nil) when not is_nil(amount) and not is_nil(rate) do
+    ensure_finite!(amount, "amount")
+    ensure_finite!(rate, "rate")
+
+    cond do
+      amount == 0 -> {0, rate, 0}
+      rate == 0 -> raise ArgumentError, "nonzero amount cannot be completed at a zero rate"
+      amount * rate < 0 -> raise ArgumentError, "amount and rate must have matching directions"
+      true -> {amount, rate, abs(amount / rate) * 1000}
     end
   end
 
-  defp normalize_actions(_actions, _origin), do: {:error, :invalid_actions}
+  defp derive_factors(_amount, _rate, _duration),
+    do: raise(ArgumentError, "action must supply two distinct factor categories")
 
-  defp normalize_action(action, position) when is_map(action) do
-    case {value(action, :to), value(action, :duration_ms), value(action, :pause_ms)} do
-      {target, duration, nil} ->
-        ramp = value(action, :ramp_ms, 0)
+  defp sample_actions(actions, values, elapsed_ms, course) do
+    Enum.reduce(actions, {values, zero_rates(values)}, fn action, {next_values, rates} ->
+      name = action.attribute
+      start = Map.fetch!(values, name)
+      elapsed = min(elapsed_ms, action.duration_ms)
+      projected = start + action.rate * elapsed / 1000
+      bounds = Map.get(course.boundaries, name)
+      {value, rate} = constrain(projected, action.rate, bounds)
+      rate = if elapsed >= action.duration_ms, do: 0, else: rate
+      {Map.put(next_values, name, value), Map.put(rates, name, rate)}
+    end)
+  end
 
-        with :ok <- validate_point(target),
-             :ok <- validate_duration(duration),
-             :ok <- validate_ramp(ramp, duration) do
-          {:ok, %{type: :leg, to: target, duration_ms: duration, ramp_ms: ramp}, target}
-        end
+  defp time_to_boundary(_value, _rate, nil), do: nil
 
-      {nil, nil, pause_ms} ->
-        with :ok <- validate_duration(pause_ms) do
-          {:ok, %{type: :pause, duration_ms: pause_ms}, position}
-        end
+  defp time_to_boundary(value, rate, {_minimum, maximum}) when rate > 0,
+    do: Kernel.max((maximum - value) / rate * 1000, 0)
 
-      _other ->
-        {:error, :invalid_action}
+  defp time_to_boundary(value, rate, {minimum, _maximum}) when rate < 0,
+    do: Kernel.max((minimum - value) / rate * 1000, 0)
+
+  defp time_to_boundary(_value, _rate, _bounds), do: nil
+
+  defp constrain(value, rate, {minimum, maximum}) do
+    value = min(max(value, minimum), maximum)
+
+    rate =
+      if (value <= minimum and rate < 0) or (value >= maximum and rate > 0), do: 0, else: rate
+
+    {value, rate}
+  end
+
+  defp constrain(value, rate, _bounds), do: {value, rate}
+
+  defp normalize_step!(
+         %{__lush_step__: true, actions: actions, completion: completion},
+         attributes
+       ) do
+    normalized = Enum.map(actions, &normalize_action!(&1, attributes))
+    ensure_distinct_attributes!(normalized)
+    %{actions: normalized, completion: completion}
+  end
+
+  defp normalize_step!(%{actions: actions, completion: completion}, attributes)
+       when is_list(actions) and completion in [:all, :any] do
+    normalized = Enum.map(actions, &normalize_action!(&1, attributes))
+    ensure_distinct_attributes!(normalized)
+    %{actions: normalized, completion: completion}
+  end
+
+  defp normalize_step!(action, attributes) do
+    normalized = normalize_action!(action, attributes)
+    %{actions: [normalized], completion: :all}
+  end
+
+  defp normalize_action!(
+         %{__lush_action__: true, attribute: name, factors: factors, options: options},
+         attributes
+       ) do
+    config =
+      Map.get(attributes, name) ||
+        raise ArgumentError, "action references unknown attribute #{inspect(name)}"
+
+    if Enum.any?(factors, fn {key, _} -> key == :base_rate end) and
+         not (is_number(Map.get(config, :change_rate_base)) and
+                Map.get(config, :change_rate_base) > 0) do
+      raise ArgumentError,
+            "action using base_rate requires a positive change_rate_base for #{inspect(name)}"
+    end
+
+    validate_factors!(factors)
+    validate_action_options!(options)
+    Enum.each(factors, fn {_key, value} -> ensure_finite!(value, "action factor") end)
+    %{attribute: name, factors: factors, options: options}
+  end
+
+  defp normalize_action!(%{attribute: name, factors: factors, options: options}, attributes)
+       when is_list(factors) and is_list(options) do
+    normalize_action!(
+      %{__lush_action__: true, attribute: name, factors: factors, options: options},
+      attributes
+    )
+  end
+
+  defp normalize_action!(_action, _attributes),
+    do: raise(ArgumentError, "course steps must contain action descriptors")
+
+  defp ensure_distinct_attributes!(actions) do
+    names = Enum.map(actions, & &1.attribute)
+
+    if length(names) != length(Enum.uniq(names)),
+      do: raise(ArgumentError, "concurrent actions cannot control the same attribute")
+  end
+
+  defp validate_action_options!(options) do
+    reject_unknown_options!(options, [:on_boundary], "action options")
+    policy = Keyword.get(options, :on_boundary, :clamp)
+
+    unless policy in [:clamp, :stop_action],
+      do: raise(ArgumentError, "on_boundary must be :clamp or :stop_action")
+  end
+
+  defp validate_factors!(factors) do
+    unless Keyword.keyword?(factors),
+      do: raise(ArgumentError, "action factors must be a keyword list")
+
+    reject_duplicate_keys!(factors, "action factors")
+
+    if length(factors) != 2,
+      do: raise(ArgumentError, "an action requires exactly two factor entries")
+
+    categories = Enum.map(factors, fn {key, _value} -> Map.get(@factor_categories, key) end)
+
+    if Enum.any?(categories, &is_nil/1),
+      do:
+        raise(
+          ArgumentError,
+          "unknown action factor; use add, target, rate, base_rate, or milliseconds"
+        )
+
+    if length(Enum.uniq(categories)) != 2,
+      do: raise(ArgumentError, "an action must specify two different factor categories")
+  end
+
+  defp reject_unknown_options!(options, allowed, label) do
+    case Enum.find(Keyword.keys(options), &(&1 not in allowed)) do
+      nil -> :ok
+      key -> raise ArgumentError, "#{label} contains unknown option #{inspect(key)}"
     end
   end
 
-  defp normalize_action(_action, _position), do: {:error, :invalid_action}
+  defp reject_duplicate_keys!(options, label) do
+    keys = Keyword.keys(options)
 
-  defp validate_id(id) when is_binary(id) and byte_size(id) > 0 and byte_size(id) <= 128, do: :ok
-  defp validate_id(_id), do: {:error, :invalid_id}
+    if length(keys) != length(Enum.uniq(keys)),
+      do: raise(ArgumentError, "#{label} contains duplicate keys")
+  end
 
-  defp validate_time(value) when is_number(value) and value == value, do: :ok
-  defp validate_time(_value), do: {:error, :invalid_started_at}
+  defp action_descriptor?(%{__lush_action__: true}), do: true
+  defp action_descriptor?(_), do: false
 
-  defp validate_point([x, y]) when is_number(x) and is_number(y) and x == x and y == y, do: :ok
-  defp validate_point(_point), do: {:error, :invalid_point}
+  defp step_json(step),
+    do: %{
+      "actions" => Enum.map(step.actions, &action_json/1),
+      "completion" => Atom.to_string(step.completion)
+    }
 
-  defp validate_repeat(value) when is_boolean(value), do: :ok
-  defp validate_repeat(_value), do: {:error, :invalid_repeat}
+  defp action_json(action),
+    do: %{
+      "attribute" => Atom.to_string(action.attribute),
+      "factors" => Map.new(action.factors),
+      "options" => Map.new(action.options)
+    }
 
-  defp validate_duration(value) when is_number(value) and value > 0 and value == value, do: :ok
-  defp validate_duration(_value), do: {:error, :invalid_duration}
-
-  defp validate_ramp(value, duration)
-       when is_number(value) and value >= 0 and value <= duration / 2 and value == value,
-       do: :ok
-
-  defp validate_ramp(_value, _duration), do: {:error, :invalid_ramp}
-
-  defp validate_closed_loop(false, _origin, _endpoint), do: :ok
-  defp validate_closed_loop(true, origin, endpoint) when origin == endpoint, do: :ok
-
-  defp validate_closed_loop(true, _origin, _endpoint),
-    do: {:error, :repeating_action_course_must_be_closed}
-
-  defp endpoint(actions, origin),
-    do: Enum.reduce(actions, origin, fn action, position -> action_endpoint(action, position) end)
-
-  defp action_endpoint(%{type: :leg, to: target}, _position), do: target
-  defp action_endpoint(%{type: :pause}, position), do: position
-
-  defp point_lerp([x, y], [target_x, target_y], fraction),
-    do: [x + (target_x - x) * fraction, y + (target_y - y) * fraction]
-
-  defp result(position, velocity, completed?),
-    do: %{position: position, velocity: velocity, completed?: completed?}
-
-  defp rem_float(value, divisor) when is_integer(value) and is_integer(divisor),
-    do: rem(value, divisor)
-
-  defp rem_float(value, divisor), do: value - :math.floor(value / divisor) * divisor
-
-  defp json_action(%{type: :leg, to: target, duration_ms: duration, ramp_ms: 0}),
-    do: %{"to" => target, "duration_ms" => duration}
-
-  defp json_action(%{type: :leg, to: target, duration_ms: duration, ramp_ms: ramp}),
-    do: %{"to" => target, "duration_ms" => duration, "ramp_ms" => ramp}
-
-  defp json_action(%{type: :pause, duration_ms: duration}), do: %{"pause_ms" => duration}
+  defp zero_rates(values), do: Map.new(values, fn {name, _} -> {name, 0} end)
+  defp string_keys(map), do: Map.new(map, fn {key, value} -> {Atom.to_string(key), value} end)
 
   defp value(map, key, default \\ nil),
     do: Map.get(map, key, Map.get(map, Atom.to_string(key), default))
+
+  defp ensure_positive_time!(value) do
+    ensure_finite!(value, "milliseconds")
+    if value <= 0, do: raise(ArgumentError, "milliseconds must be positive")
+  end
+
+  defp ensure_finite!(value, name) when is_number(value) do
+    if not (value == value and abs(value) <= 1.7976931348623157e308),
+      do: raise(ArgumentError, "#{name} must be finite")
+  end
+
+  defp ensure_finite!(_value, name), do: raise(ArgumentError, "#{name} must be numeric")
 end

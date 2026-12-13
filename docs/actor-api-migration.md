@@ -108,14 +108,34 @@ or schemes to the library control API, and migrate the selector to that API
 before treating it as functional. Cover custom bindings, scheme changes while
 keys are held, and key release behavior in browser tests.
 
-An actor may declare an `:initial_course`. The current action course can be
-changed later by a server event or input behavior. Courses address named
-attributes and obey their boundaries. Course identity identifies the active
-behavior; a change of identity alone must not force a position snap. A forced
-course can invalidate the previous course, while the reconciliation policy
-decides position correction. Rejected inputs should result in invalidation via
-a forced new course when that behavior is implemented. Control disabling and
-course replacement are separate operations.
+An actor may declare an `:initial_course`; it starts at the actor's configured
+attribute values and the actor initialization timestamp. A course is a
+sequential `steps` list. A step is one action or `step([...])`, a concurrent
+group. Each action supplies exactly two factor entries, and their identities
+must belong to distinct categories among amount, rate, and time; the third
+category is derived. Amount can be an additive change or a target
+value, rate can be a fixed value or multiplier of `change_rate_base`, and time
+uses milliseconds. A target is interpreted from the attribute value when its
+action starts. At the end of the last step, `repeat: true` starts step 1 again
+from the attributes' current values; otherwise the course holds the final
+values.
+
+`step(actions, completion: :all | :any)` determines when the next step starts.
+Actions still in progress are cancelled when the step advances. `on_boundary`
+is an action option: `:clamp` (the default) continues the timeline while the
+value is constrained, and `:stop_action` ends that action when the boundary
+blocks it.
+
+The server can replace a course with `LushView.set_action_course/3`. A
+replacement starts at the actor's current logical attribute values at the
+replacement timestamp; the caller supplies a new `id`, `steps`, and optional
+`repeat` flag. The active course is included in actor samples and browser
+snapshots for the renderer. Course identity identifies the active behavior; a
+change of identity alone must not force a position snap. A forced course can
+invalidate the previous course, while the reconciliation policy decides
+position correction. Rejected inputs should result in invalidation via a forced
+new course when that behavior is implemented. Control disabling and course
+replacement are separate operations.
 
 ## Reconciliation and rendering
 
@@ -180,6 +200,11 @@ bound elements share the actor's logical runtime and receive the same values.
 4. Add control bindings and availability, preserving partial vector input and
    enforcing matching normalization on both sides.
 5. Connect initial and replacement courses to named attributes and boundaries.
+   Implemented: steps contain one or concurrent actions, two distinct factor
+   categories derive the third, replacement courses start from current logical values,
+   and action boundary policy controls how blocked progress completes. Active
+   course metadata is published with actor samples. Browser rendering of those
+   courses remains future work.
 6. Implement the library-owned renderer binding described above, including
    server-rendered initial values, browser presentation, animation-frame
    updates, and LiveView patch preservation.

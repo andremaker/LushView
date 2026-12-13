@@ -9,6 +9,7 @@ defmodule LushView do
   import Phoenix.Component, only: [assign: 3]
 
   alias LushView.Actor
+  alias LushView.ActorRuntime
 
   @doc "Validates and publishes actor values in a configurable LiveView assign."
   def lush(socket, options), do: lush(socket, options, [])
@@ -17,9 +18,11 @@ defmodule LushView do
   def lush(%Phoenix.LiveView.Socket{} = socket, options, opts) when is_list(opts) do
     unless Keyword.keyword?(opts),
       do: raise(ArgumentError, "lush options must be a keyword list")
+
     reject_duplicate_lush_options!(opts)
 
     unknown_option = Enum.find(Keyword.keys(opts), &(&1 != :assign))
+
     if unknown_option,
       do: raise(ArgumentError, "unknown lush option #{inspect(unknown_option)}")
 
@@ -31,12 +34,14 @@ defmodule LushView do
 
     config = Actor.validate!(options)
     current = Map.get(socket.assigns, assign_name, %{})
+
     unless is_map(current),
       do: raise(ArgumentError, "#{inspect(assign_name)} assign must be a map")
 
     additions =
       Map.new(config.actors, fn {actor_name, actor_config} ->
         existing_actor = Map.get(current, actor_name, %{})
+
         unless is_map(existing_actor),
           do: raise(ArgumentError, "#{inspect(assign_name)}.#{actor_name} must be a map")
 
@@ -46,7 +51,9 @@ defmodule LushView do
           end)
 
         case Enum.find(Map.keys(values), &Map.has_key?(existing_actor, &1)) do
-          nil -> :ok
+          nil ->
+            :ok
+
           attribute ->
             raise ArgumentError,
                   "#{inspect(assign_name)}.#{actor_name}.#{attribute} already exists; refusing to overwrite actor value"
@@ -68,6 +75,7 @@ defmodule LushView do
 
         actor_values =
           Map.put(actor_values, :__lush__, Map.merge(previous_metadata, metadata))
+
         {actor_name, actor_values}
       end)
 
@@ -78,24 +86,48 @@ defmodule LushView do
   def lush(_socket, _options, _opts),
     do: raise(ArgumentError, "lush expects a LiveView socket and keyword configuration")
 
+  @doc "Replaces an actor's action course, starting from its current logical values."
+  def set_action_course(socket, actor_name, definition),
+    do: ActorRuntime.set_action_course(socket, actor_name, definition)
+
+  @doc "Replaces an actor's action course at an explicit monotonic timestamp in milliseconds."
+  def set_action_course(socket, actor_name, definition, now_ms),
+    do: ActorRuntime.set_action_course(socket, actor_name, definition, now_ms)
+
+  @doc "Builds a single action from exactly two factor keywords."
+  def action(attribute, factors, options \\ []),
+    do: LushView.ActionCourse.action(attribute, factors, options)
+
+  @doc "Builds a step containing concurrent action descriptors."
+  def step(actions, options \\ []),
+    do: LushView.ActionCourse.step(actions, options)
+
   @doc "Returns global DOM attributes that bind component attributes to a named actor."
   def actor_bindings(assigns, mapping \\ nil)
 
   def actor_bindings(assigns, mapping) when is_map(assigns) do
     metadata = Map.get(assigns, :__lush__)
 
-    unless is_map(metadata) and is_atom(Map.get(metadata, :name)) and not is_nil(Map.get(metadata, :name)) and
+    unless is_map(metadata) and is_atom(Map.get(metadata, :name)) and
+             not is_nil(Map.get(metadata, :name)) and
              is_map(Map.get(metadata, :config)) do
-      raise ArgumentError, "actor_bindings expects component assigns spread from LushView.lush/2"
+      raise ArgumentError,
+            "actor_bindings expects component assigns spread from LushView.lush/2"
     end
 
     actor_attributes = Map.get(metadata.config, :attributes, %{})
 
     mapping =
       case mapping do
-        nil -> Map.new(Map.keys(actor_attributes), &{&1, Atom.to_string(&1)})
-        map when is_map(map) -> map
-        _ -> raise ArgumentError, "actor binding mapping must be a map from actor attributes to DOM attributes"
+        nil ->
+          Map.new(Map.keys(actor_attributes), &{&1, Atom.to_string(&1)})
+
+        map when is_map(map) ->
+          map
+
+        _ ->
+          raise ArgumentError,
+                "actor binding mapping must be a map from actor attributes to DOM attributes"
       end
 
     bindings =
@@ -123,7 +155,9 @@ defmodule LushView do
     do: raise(ArgumentError, "actor_bindings expects component assigns as a map")
 
   defp normalize_actor_attribute!(attribute, attributes) when is_atom(attribute) do
-    if Map.has_key?(attributes, attribute), do: attribute, else: raise(ArgumentError, "unknown actor binding attribute #{inspect(attribute)}")
+    if Map.has_key?(attributes, attribute),
+      do: attribute,
+      else: raise(ArgumentError, "unknown actor binding attribute #{inspect(attribute)}")
   end
 
   defp normalize_actor_attribute!(attribute, attributes) when is_binary(attribute) do
@@ -134,12 +168,17 @@ defmodule LushView do
   end
 
   defp normalize_actor_attribute!(attribute, _attributes),
-    do: raise(ArgumentError, "actor binding attribute must be an atom or string, got #{inspect(attribute)}")
+    do:
+      raise(
+        ArgumentError,
+        "actor binding attribute must be an atom or string, got #{inspect(attribute)}"
+      )
 
   defp normalize_dom_attribute!(attribute) when is_atom(attribute),
     do: Atom.to_string(attribute)
 
-  defp normalize_dom_attribute!(attribute) when is_binary(attribute) and byte_size(attribute) > 0 do
+  defp normalize_dom_attribute!(attribute)
+       when is_binary(attribute) and byte_size(attribute) > 0 do
     if Regex.match?(~r/[\s"'<>]/, attribute) do
       raise ArgumentError, "invalid DOM attribute name #{inspect(attribute)}"
     end
@@ -148,7 +187,11 @@ defmodule LushView do
   end
 
   defp normalize_dom_attribute!(attribute),
-    do: raise(ArgumentError, "DOM attribute name must be a nonempty atom or string, got #{inspect(attribute)}")
+    do:
+      raise(
+        ArgumentError,
+        "DOM attribute name must be a nonempty atom or string, got #{inspect(attribute)}"
+      )
 
   defp controls_for_actor(controls, actor_name) do
     Enum.filter(controls, fn {_name, control} ->

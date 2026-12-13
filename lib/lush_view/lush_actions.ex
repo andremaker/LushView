@@ -14,7 +14,7 @@ defmodule LushView.LushActions do
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [attach_hook: 4]
 
-  alias LushView.ActionCourse
+  alias LushView.ActionCourseOld, as: ActionCourse
   alias LushView.ActorRuntime
   alias LushView.MotionVector
 

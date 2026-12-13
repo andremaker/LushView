@@ -33,6 +33,70 @@ view. `events.on` returns an unsubscribe function; actor updates include
 accepted server samples and local control changes. A LiveView's actors are
 removed from the interface when its Lush hook is destroyed.
 
+## Action courses
+
+An action course contains sequential `steps`. A step can be one action or a
+concurrent group wrapped in `step/2`. Every action supplies exactly two factor
+entries from distinct categories—amount, rate, and time—and Lush derives the
+third category. Amount can be an addition or target, rate can be fixed or a
+multiplier of the attribute's `change_rate_base`, and time is expressed in
+milliseconds.
+
+Import the constructors and describe a course on an actor:
+
+```elixir
+import LushView, only: [action: 2, action: 3, step: 1, step: 2]
+
+LushView.lush(socket,
+  actors: [
+    circle: [
+      attributes: %{
+        x: %{value: 40, change_rate_base: 180, boundaries: 0..100},
+        opacity: %{value: 1.0, boundaries: {0.0, 1.0}}
+      },
+      initial_course: %{
+        id: "patrol",
+        steps: [
+          action(:x, [target: 100, milliseconds: 2_000]),
+          step([
+            action(:x, [target: 40, base_rate: 1]),
+            action(:opacity, [target: 0.5, milliseconds: 800])
+          ], completion: :all)
+        ],
+        repeat: true
+      }
+    ]
+  ]
+)
+```
+
+At the end of the last step, `repeat: true` starts step 1 again from the
+attributes' current values. Each target is resolved from its attribute's value
+when that action starts. With `repeat: false`, the course holds its final
+values. Use `step(actions, completion: :all | :any)` to control when the next
+step begins.
+When a step advances, unfinished actions in it are cancelled.
+Action option `on_boundary: :clamp` keeps the timeline running at the boundary;
+`:stop_action` ends that action when the boundary blocks its movement.
+
+For a server event that replaces a course, call
+`LushView.set_action_course/3`. The replacement begins at the actor's
+current logical values and returns `{:ok, socket}` or `{:error, reason, socket}`:
+
+```elixir
+case LushView.set_action_course(socket, :circle, %{
+       id: "return",
+       steps: [action(:x, [target: 40, milliseconds: 800])],
+       repeat: false
+     }) do
+  {:ok, socket} -> {:noreply, socket}
+  {:error, reason, socket} -> {:noreply, put_flash(socket, :error, inspect(reason))}
+end
+```
+
+The active course is part of the actor sample and browser snapshot. Browser
+presentation of those named values through actor bindings is still pending.
+
 ## Renderer-independent movement API
 
 The JavaScript runtime in `priv/static/assets/js/lush_movement.js` can be
@@ -147,10 +211,10 @@ speed. The hook sends immediate linear or stop requests through the reserved
 `lush:action` event, normalizes diagonals, and releases held keys on blur or
 page hide.
 
-## Timestamped action courses
+## Legacy 2D movement courses
 
-`LushView.ActionCourse` builds a server-timestamped action course and samples
-its position and velocity deterministically at any absolute server time. A leg
+`LushView.ActionCourseOld` builds the legacy server-timestamped 2D course
+and samples its position and velocity deterministically at any absolute server time. A leg
 uses a straight path between its current point and `to`. Set `ramp_ms` to use a
 symmetric acceleration and deceleration ramp; the ramp time is part of
 `duration_ms`. Omitting it gives constant speed. Pause actions hold position
@@ -161,7 +225,7 @@ continuous. A nonrepeating action course holds its last point after completion.
 started_at = System.monotonic_time(:millisecond)
 
 action_course =
-  LushView.ActionCourse.new!(
+  LushView.ActionCourseOld.new!(
     id: "patrol",
     started_at: started_at,
     origin: [80, 40],
@@ -174,8 +238,8 @@ action_course =
   )
 
 sampled_at = System.monotonic_time(:millisecond)
-json = JSON.encode!(LushView.ActionCourse.to_json_map(action_course))
-sample = LushView.ActionCourse.sample(action_course, sampled_at)
+json = JSON.encode!(LushView.ActionCourseOld.to_json_map(action_course))
+sample = LushView.ActionCourseOld.sample(action_course, sampled_at)
 ```
 
 Assign `json`, `sample`, and `sampled_at` in the LiveView, then place the JSON
@@ -201,7 +265,8 @@ SVG attributes that follow the sampled position:
 
 The wire format uses `id`, absolute monotonic `started_at`, `origin: [x, y]`,
 and ordered actions. Each action is either `{to: [x, y], duration_ms, ramp_ms?}`
-or `{pause_ms}`. The `repeat` flag defaults to `true`. `ActionCourse.sample/2`
-returns `%{position: [x, y], velocity: [vx, vy], completed?: boolean()}` with
-velocity in pixels per second. Times and durations use milliseconds. Keep
+or `{pause_ms}`. The `repeat` flag defaults to `true`.
+`ActionCourseOld.sample/2` returns
+`%{position: [x, y], velocity: [vx, vy], completed?: boolean()}` with velocity
+in pixels per second. Times and durations use milliseconds. Keep
 `started_at` and browser timestamps in the same server clock domain.

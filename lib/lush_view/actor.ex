@@ -10,6 +10,8 @@ defmodule LushView.Actor do
   @reserved_actor :__lush__
   @target_types [:attribute, :vector]
 
+  alias LushView.ActionCourse
+
   @doc "Validates actor/control declarations and returns normalized maps."
   def validate!(options) when is_list(options) do
     options = keyword_options!(options, "configuration")
@@ -30,7 +32,10 @@ defmodule LushView.Actor do
     |> Enum.reduce(%{}, fn {name, options}, normalized ->
       validate_name!(name, "actor name")
       if name == @reserved_actor, do: fail!("actors.#{name}", "name is reserved: :__lush__")
-      if Map.has_key?(normalized, name), do: fail!("actors.#{name}", "duplicate actor name #{inspect(name)}")
+
+      if Map.has_key?(normalized, name),
+        do: fail!("actors.#{name}", "duplicate actor name #{inspect(name)}")
+
       options = keyword_or_map_options!(options, "actors.#{name}")
       actor = normalize_actor!(name, options)
       Map.put(normalized, name, actor)
@@ -40,11 +45,19 @@ defmodule LushView.Actor do
   defp normalize_actor!(name, options) do
     attributes = options |> Map.get(:attributes, %{}) |> normalize_attributes!(name)
     vectors = options |> Map.get(:vectors, []) |> normalize_vectors!(name, attributes)
+    initial_course = Map.get(options, :initial_course)
 
-    options
-    |> Map.drop([:attributes, :vectors])
-    |> Map.put(:attributes, attributes)
-    |> Map.put(:vectors, vectors)
+    normalized =
+      options
+      |> Map.drop([:attributes, :vectors, :initial_course])
+      |> Map.put(:attributes, attributes)
+      |> Map.put(:vectors, vectors)
+
+    if is_nil(initial_course) do
+      normalized
+    else
+      Map.put(normalized, :initial_course, ActionCourse.validate_course!(initial_course, attributes))
+    end
   end
 
   defp normalize_attributes!(attributes, actor) do
@@ -54,11 +67,21 @@ defmodule LushView.Actor do
       path = "actors.#{actor}.attributes.#{name}"
       validate_name!(name, "#{path} name")
       if name == @reserved_actor, do: fail!(path, "name is reserved: :__lush__")
-      if Map.has_key?(normalized, name), do: fail!(path, "duplicate attribute name #{inspect(name)}")
+
+      if Map.has_key?(normalized, name),
+        do: fail!(path, "duplicate attribute name #{inspect(name)}")
+
       unless is_map(definition), do: fail!(path, "must be an explicit map containing :value")
-      unless Map.has_key?(definition, :value), do: fail!(path, "must be an explicit map containing :value")
+
+      unless Map.has_key?(definition, :value),
+        do: fail!(path, "must be an explicit map containing :value")
+
       validate_number!(Map.fetch!(definition, :value), "#{path}.value")
-      validate_optional_rate!(Map.get(definition, :change_rate_base), "#{path}.change_rate_base", positive: true)
+
+      validate_optional_rate!(Map.get(definition, :change_rate_base), "#{path}.change_rate_base",
+        positive: true
+      )
+
       validate_optional_rate!(Map.get(definition, :change_rate), "#{path}.change_rate")
       boundaries = normalize_boundaries!(Map.get(definition, :boundaries), "#{path}.boundaries")
 
@@ -79,21 +102,29 @@ defmodule LushView.Actor do
       validate_name!(name, "#{path} name")
       if name == @reserved_actor, do: fail!(path, "name is reserved: :__lush__")
       if Map.has_key?(normalized, name), do: fail!(path, "duplicate vector name #{inspect(name)}")
-      unless is_list(members) and members != [], do: fail!(path, "must contain a nonempty list of attributes")
+
+      unless is_list(members) and members != [],
+        do: fail!(path, "must contain a nonempty list of attributes")
+
       Enum.each(members, &validate_name!(&1, "#{path} member"))
+
       case Enum.find(members, fn member -> Enum.count(members, &(&1 == member)) > 1 end) do
         nil -> :ok
         duplicate -> fail!(path, "contains duplicate vector member #{inspect(duplicate)}")
       end
 
       Enum.each(members, fn member ->
-        definition = Map.get(attributes, member) || fail!(path, "references unknown attribute #{inspect(member)}")
+        definition =
+          Map.get(attributes, member) ||
+            fail!(path, "references unknown attribute #{inspect(member)}")
 
         unless is_number(Map.get(definition, :change_rate_base)) and
                  finite_number?(Map.get(definition, :change_rate_base)) and
                  Map.get(definition, :change_rate_base) > 0 do
-          fail!("actors.#{actor}.attributes.#{member}.change_rate_base",
-            "is required and must be a positive finite number for vector members")
+          fail!(
+            "actors.#{actor}.attributes.#{member}.change_rate_base",
+            "is required and must be a positive finite number for vector members"
+          )
         end
       end)
 
@@ -108,41 +139,66 @@ defmodule LushView.Actor do
       path = "controls.#{name}"
       validate_name!(name, "control name")
       if name == @reserved_actor, do: fail!(path, "name is reserved: :__lush__")
-      if Map.has_key?(normalized, name), do: fail!(path, "duplicate control name #{inspect(name)}")
+
+      if Map.has_key?(normalized, name),
+        do: fail!(path, "duplicate control name #{inspect(name)}")
+
       options = keyword_or_map_options!(options, path)
       type = Map.get(options, :type)
       unless is_atom(type), do: fail!("#{path}.type", "must be an atom")
       enabled = Map.get(options, :enabled, true)
       unless is_boolean(enabled), do: fail!("#{path}.enabled", "must be a boolean")
       resume_held_keys = Map.get(options, :resume_held_keys, true)
-      unless is_boolean(resume_held_keys), do: fail!("#{path}.resume_held_keys", "must be a boolean")
+
+      unless is_boolean(resume_held_keys),
+        do: fail!("#{path}.resume_held_keys", "must be a boolean")
+
       inputs = Map.get(options, :inputs)
-      unless is_list(inputs) and inputs != [], do: fail!("#{path}.inputs", "must be a nonempty list of inputs")
+
+      unless is_list(inputs) and inputs != [],
+        do: fail!("#{path}.inputs", "must be a nonempty list of inputs")
+
       Enum.each(inputs, &validate_binding!(&1, actors, path))
 
-      options = options |> Map.put(:enabled, enabled) |> Map.put(:resume_held_keys, resume_held_keys)
+      options =
+        options |> Map.put(:enabled, enabled) |> Map.put(:resume_held_keys, resume_held_keys)
+
       Map.put(normalized, name, options)
     end)
   end
 
   defp validate_binding!({actor, type, name}, actors, path)
        when is_atom(actor) and type in @target_types and is_atom(name) do
-    if actor == @reserved_actor, do: fail!("#{path}.inputs", "actor name is reserved: :__lush__")
+    if actor == @reserved_actor,
+      do: fail!("#{path}.inputs", "actor name is reserved: :__lush__")
+
     if name == @reserved_actor, do: fail!("#{path}.inputs", "name is reserved: :__lush__")
-    actor_config = Map.get(actors, actor) || fail!("#{path}.inputs", "references unknown actor #{inspect(actor)}")
+
+    actor_config =
+      Map.get(actors, actor) ||
+        fail!("#{path}.inputs", "references unknown actor #{inspect(actor)}")
+
     namespace = if type == :attribute, do: :attributes, else: :vectors
 
     unless Map.has_key?(Map.fetch!(actor_config, namespace), name) do
-      fail!("#{path}.inputs", "references unknown #{type} #{inspect(name)} on actor #{inspect(actor)}")
+      fail!(
+        "#{path}.inputs",
+        "references unknown #{type} #{inspect(name)} on actor #{inspect(actor)}"
+      )
     end
   end
 
   defp validate_binding!({actor, type, _name}, _actors, path)
        when not is_atom(actor) or type not in @target_types,
-       do: fail!("#{path}.inputs", "binding must use an atom actor and :attribute or :vector type")
+       do:
+         fail!("#{path}.inputs", "binding must use an atom actor and :attribute or :vector type")
 
   defp validate_binding!(_input, _actors, path),
-    do: fail!("#{path}.inputs", "each input must be {actor, :attribute | :vector, name} using atom names")
+    do:
+      fail!(
+        "#{path}.inputs",
+        "each input must be {actor, :attribute | :vector, name} using atom names"
+      )
 
   defp normalize_boundaries!(nil, _path), do: nil
 
@@ -175,6 +231,7 @@ defmodule LushView.Actor do
 
   defp validate_optional_rate!(value, path, opts) do
     validate_number!(value, path)
+
     if Keyword.get(opts, :positive, false) and value <= 0,
       do: fail!(path, "must be a positive finite number")
   end
@@ -200,14 +257,20 @@ defmodule LushView.Actor do
     do: fail!(path, "must be a keyword list or map")
 
   defp named_options!(options, path) when is_list(options) do
-    unless Enum.all?(options, &match?({_, _}, &1)), do: fail!(path, "must be a list of named options")
+    unless Enum.all?(options, &match?({_, _}, &1)),
+      do: fail!(path, "must be a list of named options")
+
     keys = Enum.map(options, &elem(&1, 0))
 
     case Enum.find(keys, fn key -> Enum.count(keys, &(&1 == key)) > 1 end) do
-      nil -> options
-      duplicate -> fail!(path, "contains duplicate #{named_option_label(path)} name #{inspect(duplicate)}")
+      nil ->
+        options
+
+      duplicate ->
+        fail!(path, "contains duplicate #{named_option_label(path)} name #{inspect(duplicate)}")
     end
   end
+
   defp named_options!(options, _path) when is_map(options), do: Map.to_list(options)
 
   defp named_options!(_options, path),
@@ -215,6 +278,7 @@ defmodule LushView.Actor do
 
   defp named_option_label("actors"), do: "actor"
   defp named_option_label("controls"), do: "control"
+
   defp named_option_label(path) do
     cond do
       String.ends_with?(path, ".attributes") -> "attribute"

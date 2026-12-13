@@ -1,7 +1,7 @@
 defmodule LushView.ActionCourseTest do
   use ExUnit.Case, async: true
 
-  alias LushView.ActionCourse
+  alias LushView.ActionCourseOld, as: ActionCourse
 
   test "action course samples match the shared movement fixtures" do
     Path.join(__DIR__, "fixtures/action_course_parity.json")

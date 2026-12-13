@@ -2,6 +2,7 @@ defmodule LushView.ActorRuntimeTest do
   use ExUnit.Case, async: true
 
   alias LushView.ActorRuntime
+  alias LushView.ActionCourse
   alias LushView.LushActions
 
   test "named scalar samples match the shared browser fixture" do
@@ -42,11 +43,17 @@ defmodule LushView.ActorRuntimeTest do
         sample["contributions"]
         |> Enum.with_index()
         |> Enum.map(fn {_contribution, index} ->
-          {Enum.at([:first, :second, :third], index), [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]}
+          {Enum.at([:first, :second, :third], index),
+           [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]}
         end)
 
       socket = controlled_actor_socket(attributes, vectors, controls)
-      sampled_at = socket.private.lush_view.actors.pilot.attributes |> Map.values() |> hd() |> Map.fetch!(:sampled_at)
+
+      sampled_at =
+        socket.private.lush_view.actors.pilot.attributes
+        |> Map.values()
+        |> hd()
+        |> Map.fetch!(:sampled_at)
 
       socket =
         sample["contributions"]
@@ -67,7 +74,9 @@ defmodule LushView.ActorRuntimeTest do
         end)
 
       Enum.each(sample["expected_rates"], fn {name, expected} ->
-        assert_in_delta socket.private.lush_view.actors.pilot.attributes[fixture_attribute!(name)].change_rate,
+        assert_in_delta socket.private.lush_view.actors.pilot.attributes[
+                          fixture_attribute!(name)
+                        ].change_rate,
                         expected,
                         0.0001,
                         sample["name"]
@@ -79,7 +88,7 @@ defmodule LushView.ActorRuntimeTest do
         controlled_actor_socket(
           %{opacity: %{value: sample["value"], boundaries: List.to_tuple(sample["boundaries"])}},
           [],
-          [fade: [type: :keyboard, inputs: [{:pilot, :attribute, :opacity}]]]
+          fade: [type: :keyboard, inputs: [{:pilot, :attribute, :opacity}]]
         )
 
       sampled_at = socket.private.lush_view.actors.pilot.attributes.opacity.sampled_at
@@ -112,22 +121,20 @@ defmodule LushView.ActorRuntimeTest do
     socket =
       LushView.lush(
         socket,
-        [
-          actors: [
-            pilot: [
-              attributes: %{
-                energy: %{
-                  value: 10,
-                  change_rate: -2,
-                  change_rate_base: 4,
-                  boundaries: {0, 20}
-                },
-                heading: %{value: 90.0, change_rate: 30.0},
-                visible: %{value: 1, change_rate: 0, boundaries: {0, 1}}
-              }
-            ],
-            drone: [attributes: %{altitude: %{value: 5, change_rate: 3, boundaries: {0, 10}}}]
-          ]
+        actors: [
+          pilot: [
+            attributes: %{
+              energy: %{
+                value: 10,
+                change_rate: -2,
+                change_rate_base: 4,
+                boundaries: {0, 20}
+              },
+              heading: %{value: 90.0, change_rate: 30.0},
+              visible: %{value: 1, change_rate: 0, boundaries: {0, 1}}
+            }
+          ],
+          drone: [attributes: %{altitude: %{value: 5, change_rate: 3, boundaries: {0, 10}}}]
         ]
       )
 
@@ -153,6 +160,84 @@ defmodule LushView.ActorRuntimeTest do
     assert Map.has_key?(socket.assigns.__changed__, :lush)
     assert socket.assigns.lush.pilot.__lush__.sample.values.energy == 8
     assert socket.assigns.lush.pilot.__lush__.sample.change_rates.energy == -2
+  end
+
+  test "initial named action courses advance actor attributes within their boundaries" do
+    socket =
+      LushView.lush(
+        %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}}},
+        actors: [
+          pilot: [
+            attributes: %{
+              x: %{value: 0, boundaries: {0, 8}},
+              opacity: %{value: 1.0, boundaries: {0.0, 1.0}}
+            },
+            initial_course: %{
+              id: "patrol",
+              steps: [
+                LushView.step([
+                  LushView.action(:x, target: 10, milliseconds: 100),
+                  LushView.action(:opacity, target: 0.5, milliseconds: 100)
+                ]),
+                LushView.step([
+                  LushView.action(:x, target: 0, milliseconds: 100),
+                  LushView.action(:opacity, target: 1.0, milliseconds: 100)
+                ])
+              ],
+              repeat: true
+            }
+          ]
+        ]
+      )
+
+    started_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    socket = ActorRuntime.advance(socket, started_at + 100)
+
+    assert socket.assigns.lush.pilot.x == 8
+    assert socket.assigns.lush.pilot.opacity == 0.5
+    assert socket.assigns.lush.pilot.__lush__.sample.course["id"] == "patrol"
+    assert socket.private.lush_view.actors.pilot.active_course.id == "patrol"
+  end
+
+  test "replacement action courses start from the current named actor values" do
+    socket = actor_socket(%{x: %{value: 0, boundaries: {0, 100}}}, vectors: [])
+    started_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:ok, socket} =
+             LushView.set_action_course(
+               socket,
+               :pilot,
+               %{id: "forward", steps: [LushView.action(:x, target: 20, milliseconds: 100)], repeat: false},
+               started_at
+             )
+
+    socket = ActorRuntime.advance(socket, started_at + 50)
+    assert socket.assigns.lush.pilot.x == 10
+
+    assert {:ok, socket} =
+             LushView.set_action_course(
+               socket,
+               :pilot,
+               %{id: "return", steps: [LushView.action(:x, target: 0, milliseconds: 100)], repeat: false},
+               started_at + 50
+             )
+
+    socket = ActorRuntime.advance(socket, started_at + 100)
+    assert socket.assigns.lush.pilot.x == 5
+    assert socket.private.lush_view.actors.pilot.active_course.id == "return"
+  end
+
+  test "action courses reject undeclared actor attributes without changing the socket" do
+    socket = actor_socket(%{x: %{value: 0, boundaries: {0, 100}}}, vectors: [])
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:error, "action references unknown attribute :z", ^socket} =
+             LushView.set_action_course(
+               socket,
+               :pilot,
+               %{id: "invalid", steps: [LushView.action(:z, target: 10, milliseconds: 100)], repeat: false},
+               sampled_at
+             )
   end
 
   test "reconciliation projects client values by server sample age and clamps their rates" do
@@ -210,10 +295,13 @@ defmodule LushView.ActorRuntimeTest do
 
   test "vector pursuit uses normalized direction and per-attribute base capacities without overshoot" do
     socket =
-      actor_socket(%{
-        x: %{value: 0, change_rate_base: 20, boundaries: {0, 100}},
-        y: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}
-      }, vectors: [direction: [:x, :y]])
+      actor_socket(
+        %{
+          x: %{value: 0, change_rate_base: 20, boundaries: {0, 100}},
+          y: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}
+        },
+        vectors: [direction: [:x, :y]]
+      )
 
     assert {:ok, socket} =
              ActorRuntime.reconcile(
@@ -235,6 +323,7 @@ defmodule LushView.ActorRuntimeTest do
     newer = %{sampled_at_ms: 200, values: %{x: 10}, change_rates: %{x: 0}}
 
     assert {:ok, socket} = ActorRuntime.reconcile(socket, :pilot, newer, 1_000)
+
     assert {:error, :stale_sample, ^socket} =
              ActorRuntime.reconcile(
                socket,
@@ -265,7 +354,12 @@ defmodule LushView.ActorRuntimeTest do
 
   test "library event hook accepts only configured actors and schedules bounded actor ticks" do
     socket = actor_socket(%{x: %{value: 0, change_rate_base: 10}})
-    socket = %{socket | private: Map.put(socket.private, :lifecycle, %Phoenix.LiveView.Lifecycle{})}
+
+    socket = %{
+      socket
+      | private: Map.put(socket.private, :lifecycle, %Phoenix.LiveView.Lifecycle{})
+    }
+
     socket = ActorRuntime.attach(socket, tick_interval_ms: 250)
 
     assert {:halt, %{accepted: true, actor: "pilot", sample: _}, socket} =
@@ -365,6 +459,7 @@ defmodule LushView.ActorRuntimeTest do
     assert snapshot.boundaries == %{"x" => [0, 20]}
     assert snapshot.vectors == %{"position" => ["x"]}
     assert snapshot.reconciliation == :client_responsive
+
     assert snapshot.controls == %{
              "direction_keys" => %{
                type: "keyboard",
@@ -383,7 +478,7 @@ defmodule LushView.ActorRuntimeTest do
           y: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}
         },
         [direction: [:x, :y]],
-        [move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]]
+        move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
 
     sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
@@ -413,7 +508,7 @@ defmodule LushView.ActorRuntimeTest do
           y: %{value: 0, change_rate_base: 10}
         },
         [direction: [:x, :y]],
-        [move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]]
+        move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
 
     sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
@@ -448,10 +543,8 @@ defmodule LushView.ActorRuntimeTest do
       controlled_actor_socket(
         %{x: %{value: 0, change_rate_base: 20}, y: %{value: 0, change_rate_base: 10}},
         [direction: [:x, :y]],
-        [
-          first: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]],
-          second: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
-        ]
+        first: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]],
+        second: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
 
     sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
@@ -474,8 +567,13 @@ defmodule LushView.ActorRuntimeTest do
                sampled_at
              )
 
-    assert_in_delta socket.private.lush_view.actors.pilot.attributes.x.change_rate, 14.1421356, 0.0001
-    assert_in_delta socket.private.lush_view.actors.pilot.attributes.y.change_rate, 7.0710678, 0.0001
+    assert_in_delta socket.private.lush_view.actors.pilot.attributes.x.change_rate,
+                    14.1421356,
+                    0.0001
+
+    assert_in_delta socket.private.lush_view.actors.pilot.attributes.y.change_rate,
+                    7.0710678,
+                    0.0001
   end
 
   test "attribute control rates are raw and obey outward and inward boundary rules" do
@@ -483,7 +581,7 @@ defmodule LushView.ActorRuntimeTest do
       controlled_actor_socket(
         %{opacity: %{value: 0, boundaries: {0, 1}}},
         [],
-        [fade: [type: :keyboard, inputs: [{:pilot, :attribute, :opacity}]]]
+        fade: [type: :keyboard, inputs: [{:pilot, :attribute, :opacity}]]
       )
 
     sampled_at = socket.private.lush_view.actors.pilot.attributes.opacity.sampled_at
@@ -516,11 +614,21 @@ defmodule LushView.ActorRuntimeTest do
       controlled_actor_socket(
         %{x: %{value: 20, change_rate_base: 10}},
         [direction: [:x]],
-        [move: [type: :keyboard, enabled: false, inputs: [{:pilot, :vector, :direction}]]]
+        move: [type: :keyboard, enabled: false, inputs: [{:pilot, :vector, :direction}]]
       )
 
     actor = socket.private.lush_view.actors.pilot
-    actor = Map.put(actor, :active_course, %{id: "course-1"})
+
+    {:ok, active_course} =
+      ActionCourse.start_course(
+        %{id: "course-1", steps: [LushView.action(:x, add: 0, milliseconds: 10_000)], repeat: false},
+        actor.attributes,
+        actor.attributes.x.sampled_at
+      )
+
+    actor =
+      Map.put(actor, :active_course, active_course)
+
     socket = put_in(socket.private.lush_view.actors.pilot, actor)
 
     assert {:error, :control_disabled, ^socket} =
@@ -554,7 +662,7 @@ defmodule LushView.ActorRuntimeTest do
       controlled_actor_socket(
         %{x: %{value: 0, change_rate_base: 10}},
         [direction: [:x]],
-        [move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]]
+        move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
 
     sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
@@ -583,7 +691,7 @@ defmodule LushView.ActorRuntimeTest do
       controlled_actor_socket(
         %{x: %{value: 0, change_rate_base: 20}, y: %{value: 0, change_rate_base: 10}},
         [direction: [:x, :y]],
-        [move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]]
+        move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
 
     sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
@@ -614,11 +722,11 @@ defmodule LushView.ActorRuntimeTest do
   end
 
   defp actor_socket(attributes, options \\ []) do
-    options = Keyword.put_new(options, :vectors, [all_attributes: Map.keys(attributes)])
+    options = Keyword.put_new(options, :vectors, all_attributes: Map.keys(attributes))
 
     LushView.lush(
       %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}}},
-      [actors: [pilot: Keyword.merge([attributes: attributes], options)]]
+      actors: [pilot: Keyword.merge([attributes: attributes], options)]
     )
   end
 
@@ -627,7 +735,8 @@ defmodule LushView.ActorRuntimeTest do
 
     LushView.lush(
       %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}}},
-      [actors: [pilot: actor_options], controls: controls]
+      actors: [pilot: actor_options],
+      controls: controls
     )
   end
 

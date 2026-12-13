@@ -81,7 +81,14 @@ defmodule LushView.ActorTest do
             },
             vectors: [direction: [:x, :y]],
             reconciliation: :client_responsive,
-            initial_course: %{id: "patrol"},
+            initial_course: %{
+              id: "patrol",
+              steps: [
+                LushView.action(:x, add: 10, milliseconds: 100),
+                LushView.action(:x, add: -10, milliseconds: 100)
+              ],
+              repeat: true
+            },
             application_option: :keep
           ]
         ],
@@ -105,7 +112,10 @@ defmodule LushView.ActorTest do
     assert config.actors.circle.attributes.opacity.boundaries == {0.0, 1.0}
     assert config.actors.circle.vectors == %{direction: [:x, :y]}
     assert config.actors.circle.reconciliation == :client_responsive
-    assert config.actors.circle.initial_course == %{id: "patrol"}
+
+    assert config.actors.circle.initial_course.id == "patrol"
+    assert length(config.actors.circle.initial_course.steps) == 2
+
     assert config.actors.circle.application_option == :keep
     assert config.controls.direction_keys.inputs == [{:circle, :vector, :direction}]
     assert config.controls.direction_keys.enabled == false
@@ -140,9 +150,11 @@ defmodule LushView.ActorTest do
   end
 
   test "explicit attribute maps require numeric values and reject shorthand" do
-    assert_raise ArgumentError, "actors.circle.attributes.x: must be an explicit map containing :value", fn ->
-      Actor.validate!(actors: [circle: [attributes: %{x: 100}]])
-    end
+    assert_raise ArgumentError,
+                 "actors.circle.attributes.x: must be an explicit map containing :value",
+                 fn ->
+                   Actor.validate!(actors: [circle: [attributes: %{x: 100}]])
+                 end
 
     assert_raise ArgumentError, "actors.circle.attributes.x.value: must be a finite number", fn ->
       Actor.validate!(actors: [circle: [attributes: %{x: %{value: "100"}}]])
@@ -150,25 +162,38 @@ defmodule LushView.ActorTest do
   end
 
   test "vectors must be nonempty, unique, known atom attributes with base change rates" do
-    assert_raise ArgumentError, "actors.circle.vectors.direction: must contain a nonempty list of attributes", fn ->
-      Actor.validate!(actors: [circle: [vectors: [direction: []]]])
-    end
+    assert_raise ArgumentError,
+                 "actors.circle.vectors.direction: must contain a nonempty list of attributes",
+                 fn ->
+                   Actor.validate!(actors: [circle: [vectors: [direction: []]]])
+                 end
 
-    assert_raise ArgumentError, "actors.circle.vectors.direction: contains duplicate vector member :x", fn ->
-      Actor.validate!(
-        actors: [circle: [attributes: %{x: %{value: 0, change_rate_base: 10}}, vectors: [direction: [:x, :x]]]]
-      )
-    end
+    assert_raise ArgumentError,
+                 "actors.circle.vectors.direction: contains duplicate vector member :x",
+                 fn ->
+                   Actor.validate!(
+                     actors: [
+                       circle: [
+                         attributes: %{x: %{value: 0, change_rate_base: 10}},
+                         vectors: [direction: [:x, :x]]
+                       ]
+                     ]
+                   )
+                 end
 
-    assert_raise ArgumentError, "actors.circle.attributes.x.change_rate_base: is required and must be a positive finite number for vector members", fn ->
-      Actor.validate!(
-        actors: [circle: [attributes: %{x: %{value: 0}}, vectors: [direction: [:x]]]]
-      )
-    end
+    assert_raise ArgumentError,
+                 "actors.circle.attributes.x.change_rate_base: is required and must be a positive finite number for vector members",
+                 fn ->
+                   Actor.validate!(
+                     actors: [circle: [attributes: %{x: %{value: 0}}, vectors: [direction: [:x]]]]
+                   )
+                 end
 
-    assert_raise ArgumentError, "actors.circle.vectors.direction: references unknown attribute :z", fn ->
-      Actor.validate!(actors: [circle: [vectors: [direction: [:z]]]])
-    end
+    assert_raise ArgumentError,
+                 "actors.circle.vectors.direction: references unknown attribute :z",
+                 fn ->
+                   Actor.validate!(actors: [circle: [vectors: [direction: [:z]]]])
+                 end
   end
 
   test "rejects reserved names, nonatom names, duplicates and unknown control bindings" do
@@ -184,37 +209,53 @@ defmodule LushView.ActorTest do
       Actor.validate!(actors: [circle: [attributes: %{}], circle: [attributes: %{}]])
     end
 
-    assert_raise ArgumentError, "controls.direction_keys.inputs: references unknown vector :direction on actor :circle", fn ->
-      Actor.validate!(
-        actors: [circle: [attributes: %{x: %{value: 0}}]],
-        controls: [
-          direction_keys: [
-            type: :keyboard,
-            inputs: [{:circle, :vector, :direction}]
-          ]
-        ]
-      )
-    end
+    assert_raise ArgumentError,
+                 "controls.direction_keys.inputs: references unknown vector :direction on actor :circle",
+                 fn ->
+                   Actor.validate!(
+                     actors: [circle: [attributes: %{x: %{value: 0}}]],
+                     controls: [
+                       direction_keys: [
+                         type: :keyboard,
+                         inputs: [{:circle, :vector, :direction}]
+                       ]
+                     ]
+                   )
+                 end
   end
 
   test "control availability and held-key resume options must be booleans" do
-    base = [actors: [circle: [attributes: %{x: %{value: 0, change_rate_base: 10}}, vectors: [direction: [:x]]]]]
+    base = [
+      actors: [
+        circle: [attributes: %{x: %{value: 0, change_rate_base: 10}}, vectors: [direction: [:x]]]
+      ]
+    ]
 
     assert_raise ArgumentError, ~r/controls.move.enabled.*boolean/, fn ->
       Actor.validate!(
-        Keyword.put(base, :controls, [move: [type: :keyboard, enabled: :sometimes, inputs: [{:circle, :vector, :direction}]]])
+        Keyword.put(base, :controls,
+          move: [type: :keyboard, enabled: :sometimes, inputs: [{:circle, :vector, :direction}]]
+        )
       )
     end
 
     assert_raise ArgumentError, ~r/controls.move.resume_held_keys.*boolean/, fn ->
       Actor.validate!(
-        Keyword.put(base, :controls, [move: [type: :keyboard, resume_held_keys: :immediate, inputs: [{:circle, :vector, :direction}]]])
+        Keyword.put(base, :controls,
+          move: [
+            type: :keyboard,
+            resume_held_keys: :immediate,
+            inputs: [{:circle, :vector, :direction}]
+          ]
+        )
       )
     end
 
     config =
       Actor.validate!(
-        Keyword.put(base, :controls, [move: [type: :keyboard, inputs: [{:circle, :vector, :direction}]]])
+        Keyword.put(base, :controls,
+          move: [type: :keyboard, inputs: [{:circle, :vector, :direction}]]
+        )
       )
 
     assert config.controls.move.enabled
@@ -222,12 +263,52 @@ defmodule LushView.ActorTest do
   end
 
   test "validates numeric boundaries and ascending integer ranges" do
-    assert_raise ArgumentError, "actors.circle.attributes.x.boundaries: minimum must not exceed maximum", fn ->
-      Actor.validate!(actors: [circle: [attributes: %{x: %{value: 0, boundaries: {10, 0}}}]])
-    end
+    assert_raise ArgumentError,
+                 "actors.circle.attributes.x.boundaries: minimum must not exceed maximum",
+                 fn ->
+                   Actor.validate!(
+                     actors: [circle: [attributes: %{x: %{value: 0, boundaries: {10, 0}}}]]
+                   )
+                 end
 
-    assert_raise ArgumentError, "actors.circle.attributes.x.boundaries: must be an ascending integer range or numeric endpoint pair", fn ->
-      Actor.validate!(actors: [circle: [attributes: %{x: %{value: 0, boundaries: 10..0//-1}}]])
-    end
+    assert_raise ArgumentError,
+                 "actors.circle.attributes.x.boundaries: must be an ascending integer range or numeric endpoint pair",
+                 fn ->
+                   Actor.validate!(
+                     actors: [circle: [attributes: %{x: %{value: 0, boundaries: 10..0//-1}}]]
+                   )
+                 end
+  end
+
+  test "initial action courses must target declared attributes but need not close when repeating" do
+    attributes = %{x: %{value: 0, boundaries: {0, 10}}}
+
+    assert_raise ArgumentError,
+                 "action references unknown attribute :z",
+                 fn ->
+                   Actor.validate!(
+                     actors: [
+                       circle: [
+                         attributes: attributes,
+                         initial_course: %{
+                           id: "bad",
+                           steps: [LushView.action(:z, add: 1, milliseconds: 100)]
+                         }
+                       ]
+                     ]
+                   )
+                 end
+
+    assert Actor.validate!(
+             actors: [
+               circle: [
+                 attributes: attributes,
+                 initial_course: %{
+                   id: "open",
+                   steps: [LushView.action(:x, target: 10, milliseconds: 100)]
+                 }
+               ]
+             ]
+           ).actors.circle.initial_course.repeat
   end
 end
