@@ -24,6 +24,82 @@ defmodule LushView.ActorRuntimeTest do
     end
   end
 
+  test "control vector and direct attribute inputs match the shared browser fixture" do
+    fixture =
+      "test/fixtures/control_input_parity.json"
+      |> File.read!()
+      |> JSON.decode!()
+
+    for sample <- fixture["vector_cases"] do
+      bases = Map.new(sample["bases"], fn {name, base} -> {fixture_attribute!(name), base} end)
+
+      attributes =
+        Map.new(bases, fn {name, base} -> {name, %{value: 0, change_rate_base: base}} end)
+
+      vectors = [direction: Map.keys(attributes)]
+
+      controls =
+        sample["contributions"]
+        |> Enum.with_index()
+        |> Enum.map(fn {_contribution, index} ->
+          {Enum.at([:first, :second, :third], index), [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]}
+        end)
+
+      socket = controlled_actor_socket(attributes, vectors, controls)
+      sampled_at = socket.private.lush_view.actors.pilot.attributes |> Map.values() |> hd() |> Map.fetch!(:sampled_at)
+
+      socket =
+        sample["contributions"]
+        |> Enum.with_index()
+        |> Enum.reduce(socket, fn {fractions, index}, socket ->
+          input = Map.new(fractions, fn {name, value} -> {fixture_attribute!(name), value} end)
+
+          assert {:ok, socket} =
+                   ActorRuntime.apply_control_input(
+                     socket,
+                     Enum.at([:first, :second, :third], index),
+                     {:pilot, :vector, :direction},
+                     input,
+                     sampled_at
+                   )
+
+          socket
+        end)
+
+      Enum.each(sample["expected_rates"], fn {name, expected} ->
+        assert_in_delta socket.private.lush_view.actors.pilot.attributes[fixture_attribute!(name)].change_rate,
+                        expected,
+                        0.0001,
+                        sample["name"]
+      end)
+    end
+
+    for sample <- fixture["attribute_cases"] do
+      socket =
+        controlled_actor_socket(
+          %{opacity: %{value: sample["value"], boundaries: List.to_tuple(sample["boundaries"])}},
+          [],
+          [fade: [type: :keyboard, inputs: [{:pilot, :attribute, :opacity}]]]
+        )
+
+      sampled_at = socket.private.lush_view.actors.pilot.attributes.opacity.sampled_at
+
+      assert {:ok, socket} =
+               ActorRuntime.apply_control_input(
+                 socket,
+                 :fade,
+                 {:pilot, :attribute, :opacity},
+                 sample["change_rate"],
+                 sampled_at
+               )
+
+      assert_in_delta socket.private.lush_view.actors.pilot.attributes.opacity.change_rate,
+                      sample["expected_change_rate"],
+                      0.0001,
+                      sample["name"]
+    end
+  end
+
   test "lush initializes private named actor state and advancement projects values" do
     socket = %Phoenix.LiveView.Socket{
       assigns: %{
@@ -192,7 +268,7 @@ defmodule LushView.ActorRuntimeTest do
     socket = %{socket | private: Map.put(socket.private, :lifecycle, %Phoenix.LiveView.Lifecycle{})}
     socket = ActorRuntime.attach(socket, tick_interval_ms: 250)
 
-    assert {:halt, %{accepted: true, actor: "pilot"}, socket} =
+    assert {:halt, %{accepted: true, actor: "pilot", sample: _}, socket} =
              ActorRuntime.handle_event_at(
                "lush:actor_sample",
                %{
@@ -270,6 +346,14 @@ defmodule LushView.ActorRuntimeTest do
             vectors: [position: [:x]],
             reconciliation: :client_responsive
           ]
+        ],
+        controls: [
+          direction_keys: [
+            type: :keyboard,
+            enabled: false,
+            resume_held_keys: false,
+            inputs: [{:pilot, :vector, :position}]
+          ]
         ]
       )
 
@@ -281,6 +365,252 @@ defmodule LushView.ActorRuntimeTest do
     assert snapshot.boundaries == %{"x" => [0, 20]}
     assert snapshot.vectors == %{"position" => ["x"]}
     assert snapshot.reconciliation == :client_responsive
+    assert snapshot.controls == %{
+             "direction_keys" => %{
+               type: "keyboard",
+               enabled: false,
+               resume_held_keys: false,
+               inputs: [%{actor: "pilot", kind: "vector", name: "position"}]
+             }
+           }
+  end
+
+  test "control inputs validate bindings and derive normalized rates from configured bases" do
+    socket =
+      controlled_actor_socket(
+        %{
+          x: %{value: 0, change_rate_base: 20, boundaries: {0, 100}},
+          y: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}
+        },
+        [direction: [:x, :y]],
+        [move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:ok, socket} =
+             ActorRuntime.apply_control_input(
+               socket,
+               :move,
+               {:pilot, :vector, :direction},
+               %{x: 0.5},
+               sampled_at + 100
+             )
+
+    actor = socket.private.lush_view.actors.pilot
+    assert actor.attributes.x.change_rate == 10
+    assert actor.attributes.y.change_rate == 0
+    assert socket.assigns.lush.pilot.x == 0
+    assert socket.assigns.lush.pilot.y == 0
+    assert socket.assigns.lush.pilot.__lush__.sample.change_rates == %{x: 10, y: 0}
+  end
+
+  test "control vector normalization preserves partial input and normalizes magnitudes above one" do
+    socket =
+      controlled_actor_socket(
+        %{
+          x: %{value: 0, change_rate_base: 20},
+          y: %{value: 0, change_rate_base: 10}
+        },
+        [direction: [:x, :y]],
+        [move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:ok, socket} =
+             ActorRuntime.apply_control_input(
+               socket,
+               :move,
+               {:pilot, :vector, :direction},
+               %{x: 0.5, y: 0},
+               sampled_at
+             )
+
+    assert socket.private.lush_view.actors.pilot.attributes.x.change_rate == 10
+    assert socket.private.lush_view.actors.pilot.attributes.y.change_rate == 0
+
+    assert {:ok, socket} =
+             ActorRuntime.apply_control_input(
+               socket,
+               :move,
+               {:pilot, :vector, :direction},
+               %{x: 3, y: 4},
+               sampled_at
+             )
+
+    assert socket.private.lush_view.actors.pilot.attributes.x.change_rate == 12
+    assert socket.private.lush_view.actors.pilot.attributes.y.change_rate == 8
+  end
+
+  test "simultaneous control inputs add vector fractions before normalization" do
+    socket =
+      controlled_actor_socket(
+        %{x: %{value: 0, change_rate_base: 20}, y: %{value: 0, change_rate_base: 10}},
+        [direction: [:x, :y]],
+        [
+          first: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]],
+          second: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
+        ]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:ok, socket} =
+             ActorRuntime.apply_control_input(
+               socket,
+               :first,
+               {:pilot, :vector, :direction},
+               %{x: 0.75, y: 0.75},
+               sampled_at
+             )
+
+    assert {:ok, socket} =
+             ActorRuntime.apply_control_input(
+               socket,
+               :second,
+               {:pilot, :vector, :direction},
+               %{x: 0.75, y: 0.75},
+               sampled_at
+             )
+
+    assert_in_delta socket.private.lush_view.actors.pilot.attributes.x.change_rate, 14.1421356, 0.0001
+    assert_in_delta socket.private.lush_view.actors.pilot.attributes.y.change_rate, 7.0710678, 0.0001
+  end
+
+  test "attribute control rates are raw and obey outward and inward boundary rules" do
+    socket =
+      controlled_actor_socket(
+        %{opacity: %{value: 0, boundaries: {0, 1}}},
+        [],
+        [fade: [type: :keyboard, inputs: [{:pilot, :attribute, :opacity}]]]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.opacity.sampled_at
+
+    assert {:ok, socket} =
+             ActorRuntime.apply_control_input(
+               socket,
+               :fade,
+               {:pilot, :attribute, :opacity},
+               -0.25,
+               sampled_at
+             )
+
+    assert socket.private.lush_view.actors.pilot.attributes.opacity.change_rate == 0
+
+    assert {:ok, socket} =
+             ActorRuntime.apply_control_input(
+               socket,
+               :fade,
+               {:pilot, :attribute, :opacity},
+               0.25,
+               sampled_at
+             )
+
+    assert socket.private.lush_view.actors.pilot.attributes.opacity.change_rate == 0.25
+  end
+
+  test "disabled control rejects new inputs atomically and leaves active runtime behavior intact" do
+    socket =
+      controlled_actor_socket(
+        %{x: %{value: 20, change_rate_base: 10}},
+        [direction: [:x]],
+        [move: [type: :keyboard, enabled: false, inputs: [{:pilot, :vector, :direction}]]]
+      )
+
+    actor = socket.private.lush_view.actors.pilot
+    actor = Map.put(actor, :active_course, %{id: "course-1"})
+    socket = put_in(socket.private.lush_view.actors.pilot, actor)
+
+    assert {:error, :control_disabled, ^socket} =
+             ActorRuntime.apply_control_input(
+               socket,
+               :move,
+               {:pilot, :vector, :direction},
+               %{x: 1},
+               actor.attributes.x.sampled_at + 100
+             )
+
+    assert {:ok, socket} = ActorRuntime.set_control_enabled(socket, :move, true)
+    assert socket.assigns.lush.pilot.__lush__.controls.move.enabled
+    assert socket.private.lush_view.actors.pilot.active_course.id == "course-1"
+
+    assert {:ok, socket} =
+             ActorRuntime.apply_control_input(
+               socket,
+               :move,
+               {:pilot, :vector, :direction},
+               %{x: 1},
+               actor.attributes.x.sampled_at + 100
+             )
+
+    assert socket.private.lush_view.actors.pilot.attributes.x.change_rate == 10
+    assert socket.private.lush_view.actors.pilot.active_course.id == "course-1"
+  end
+
+  test "control input rejects unknown or unbound targets without changing the socket" do
+    socket =
+      controlled_actor_socket(
+        %{x: %{value: 0, change_rate_base: 10}},
+        [direction: [:x]],
+        [move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:error, :unknown_control, ^socket} =
+             ActorRuntime.apply_control_input(
+               socket,
+               :missing,
+               {:pilot, :vector, :direction},
+               %{x: 1},
+               sampled_at
+             )
+
+    assert {:error, :unbound_control_input, ^socket} =
+             ActorRuntime.apply_control_input(
+               socket,
+               :move,
+               {:pilot, :attribute, :x},
+               10,
+               sampled_at
+             )
+  end
+
+  test "implicit actor sample events validate control bindings and ignore client change rates" do
+    socket =
+      controlled_actor_socket(
+        %{x: %{value: 0, change_rate_base: 20}, y: %{value: 0, change_rate_base: 10}},
+        [direction: [:x, :y]],
+        [move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:halt, %{accepted: true, actor: "pilot", sample: _}, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:actor_sample",
+               %{
+                 "actor" => "pilot",
+                 "control" => "move",
+                 "input" => %{
+                   "kind" => "vector",
+                   "name" => "direction",
+                   "fractions" => %{"x" => 0.5}
+                 },
+                 "sampled_at_ms" => 100,
+                 "values" => %{"x" => 0, "y" => 0},
+                 "change_rates" => %{"x" => 999, "y" => 999},
+                 "position_age_ms" => 0
+               },
+               socket,
+               sampled_at + 100
+             )
+
+    actor = socket.private.lush_view.actors.pilot
+    assert actor.attributes.x.change_rate == 10
+    assert actor.attributes.y.change_rate == 0
   end
 
   defp actor_socket(attributes, options \\ []) do
@@ -291,4 +621,17 @@ defmodule LushView.ActorRuntimeTest do
       [actors: [pilot: Keyword.merge([attributes: attributes], options)]]
     )
   end
+
+  defp controlled_actor_socket(attributes, vectors, controls) do
+    actor_options = [attributes: attributes, vectors: vectors]
+
+    LushView.lush(
+      %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}}},
+      [actors: [pilot: actor_options], controls: controls]
+    )
+  end
+
+  defp fixture_attribute!("x"), do: :x
+  defp fixture_attribute!("y"), do: :y
+  defp fixture_attribute!("opacity"), do: :opacity
 end

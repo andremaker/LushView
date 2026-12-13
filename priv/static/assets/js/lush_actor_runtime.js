@@ -98,6 +98,19 @@ export function createActorRuntime({
     return snapshot()
   }
 
+  function setChangeRates(changeRates, nowMs) {
+    sample(nowMs)
+    currentRates = completeRates(currentValues, changeRates)
+    const bounded = advanceAttributes({
+      values: currentValues,
+      changeRates: currentRates,
+      boundaries: attributeBounds,
+      elapsedMs: 0,
+    })
+    currentRates = bounded.changeRates
+    return snapshot()
+  }
+
   function receive(serverSample, {
     clientNowMs,
     serverMinusClientMs = null,
@@ -193,7 +206,7 @@ export function createActorRuntime({
     return lastServerSample === null ? null : copyServerSample(lastServerSample)
   }
 
-  return {sample, receive, latestServerSample}
+  return {sample, setChangeRates, receive, latestServerSample}
 }
 
 /** Attach named actor runtimes to pushed LiveView samples without a DOM dependency. */
@@ -221,7 +234,15 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     const entry = {
       runtime,
       reconciliation,
+      attributes: Object.keys(config.values ?? config.initialValues),
+      baseChangeRates: completeRates(
+        finiteRecord(config.values ?? config.initialValues, "actor config values"),
+        config.base_change_rates ?? config.baseChangeRates ?? config.change_rates ?? config.changeRates ?? {},
+      ),
       changeRateBases: config.change_rate_bases ?? config.changeRateBases ?? {},
+      vectors: vectorRecord(config.vectors ?? {}, finiteRecord(config.values ?? config.initialValues, "actor config values")),
+      controls: controlRecord(config.controls ?? {}, actor),
+      contributions: new Map(),
     }
     actors.set(actor, entry)
     return runtime
@@ -286,6 +307,31 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     activeEntry.reconciliation = reconciliation
 
     const enriched = {...result, initial}
+    if (result.accepted) {
+      activeEntry.attributes = Object.keys(snapshot.values)
+      if (snapshot.controls !== undefined) activeEntry.controls = controlRecord(snapshot.controls, actor)
+      if (snapshot.vectors !== undefined) {
+        activeEntry.vectors = vectorRecord(snapshot.vectors, finiteRecord(snapshot.values, "actor snapshot values"))
+      }
+      if (snapshot.change_rate_bases !== undefined) {
+        activeEntry.changeRateBases = finiteRecord(snapshot.change_rate_bases, "change_rate_bases")
+      }
+      if (snapshot.control_inputs !== undefined) {
+        activeEntry.contributions = contributionRecord(snapshot.control_inputs, activeEntry)
+      }
+      const sampleRates = completeRates(finiteRecord(snapshot.values, "actor snapshot values"), snapshot.change_rates ?? {})
+      const uncontrolledRates = snapshot.uncontrolled_change_rates ?? snapshot.base_change_rates
+      if (uncontrolledRates !== undefined) {
+        activeEntry.baseChangeRates = completeRates(
+          finiteRecord(snapshot.values, "actor snapshot values"), uncontrolledRates,
+        )
+      } else {
+        const contributionRates = controlRates(activeEntry)
+        activeEntry.baseChangeRates = Object.fromEntries(activeEntry.attributes.map(name => [
+          name, sampleRates[name] - (contributionRates[name] ?? 0),
+        ]))
+      }
+    }
     if (result.accepted && typeof onState === "function") {
       onState(actor, result.state, enriched)
     }
@@ -296,6 +342,46 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     return actors.get(actor)?.runtime.sample(nowMs) ?? null
   }
 
+  function getControls(actor) {
+    const controls = actors.get(actor)?.controls
+    return controls ? Object.fromEntries(Object.entries(controls)) : null
+  }
+
+  function getVectors(actor) {
+    const vectors = actors.get(actor)?.vectors
+    return vectors ? Object.fromEntries(Object.entries(vectors).map(([name, members]) => [name, [...members]])) : null
+  }
+
+  function applyControlInput(actor, control, input, nowMs = performance.now()) {
+    const entry = actors.get(actor)
+    const configured = entry?.controls?.[control]
+    if (!entry || !configured || configured.enabled === false || !validInputBinding(configured, actor, input)) {
+      return {accepted: false, state: entry?.runtime.sample(nowMs) ?? null}
+    }
+
+    const key = `${input.kind}:${input.name}`
+    if (input.kind === "attribute" && hasConflictingContribution(entry, control, key)) {
+      return {accepted: false, state: entry.runtime.sample(nowMs)}
+    }
+    if (input.kind === "vector" && hasConflictingVectorContribution(entry, control, input.name)) {
+      return {accepted: false, state: entry.runtime.sample(nowMs)}
+    }
+
+    const contribution = input.kind === "vector"
+      ? normalizeFractions(input.fractions, entry.vectors[input.name])
+      : finiteScalar(input.change_rate, `input.change_rate`)
+    let contributors = entry.contributions.get(key)
+    if (!contributors) {
+      contributors = new Map()
+      entry.contributions.set(key, contributors)
+    }
+    contributors.set(control, contribution)
+
+    const state = entry.runtime.setChangeRates(effectiveRates(entry), nowMs)
+    if (typeof onState === "function") onState(actor, state, {accepted: true, control, input})
+    return {accepted: true, state}
+  }
+
   function latestServerSample(actor) {
     return actors.get(actor)?.runtime.latestServerSample() ?? null
   }
@@ -304,7 +390,147 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     return [...actors.keys()]
   }
 
-  return {attachActor, receiveSnapshot, getState, latestServerSample, listActors}
+  return {attachActor, receiveSnapshot, getState, getControls, getVectors, applyControlInput, latestServerSample, listActors}
+}
+
+function controlRecord(value, ownerActor) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("controls must be a map")
+  }
+  const controls = []
+  for (const [name, control] of Object.entries(value)) {
+    if (!control || typeof control !== "object" || Array.isArray(control) || !Array.isArray(control.inputs)) {
+      throw new TypeError(`controls.${name} must include an inputs list`)
+    }
+    const inputs = control.inputs.map(binding => {
+      if (!binding || typeof binding !== "object" ||
+          typeof binding.actor !== "string" ||
+          !["vector", "attribute"].includes(binding.kind) ||
+          typeof binding.name !== "string") {
+        throw new TypeError(`controls.${name}.inputs must contain actor/kind/name bindings`)
+      }
+      return {actor: binding.actor, kind: binding.kind, name: binding.name}
+    })
+    controls.push([name, {
+      type: control.type,
+      enabled: control.enabled !== false,
+      resume_held_keys: control.resume_held_keys !== false,
+      inputs,
+      ownerActor,
+    }])
+  }
+  return Object.fromEntries(controls)
+}
+
+function contributionRecord(value, entry) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("control_inputs must be a map")
+  }
+  const contributions = new Map()
+  for (const [control, inputs] of Object.entries(value)) {
+    if (!Array.isArray(inputs)) throw new TypeError(`control_inputs.${control} must be a list`)
+    for (const input of inputs) {
+      if (!input || typeof input !== "object" || Array.isArray(input) ||
+          !["vector", "attribute"].includes(input.kind) || typeof input.name !== "string") {
+        throw new TypeError(`control_inputs.${control} contains an invalid input`)
+      }
+      const key = `${input.kind}:${input.name}`
+      let contributors = contributions.get(key)
+      if (!contributors) {
+        contributors = new Map()
+        contributions.set(key, contributors)
+      }
+      if (input.kind === "vector") {
+        contributors.set(control, normalizeFractions(input.fractions ?? {}, entry.vectors[input.name]))
+      } else {
+        contributors.set(control, finiteScalar(input.change_rate, `control_inputs.${control}.change_rate`))
+      }
+    }
+  }
+  return contributions
+}
+
+function validInputBinding(control, actor, input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false
+  return control.inputs.some(binding =>
+    binding.actor === actor && binding.kind === input.kind && binding.name === input.name)
+}
+
+function finiteScalar(value, label) {
+  if (!Number.isFinite(value)) throw new TypeError(`${label} must be a finite number`)
+  return value
+}
+
+function normalizeFractions(fractions, members) {
+  if (!fractions || typeof fractions !== "object" || Array.isArray(fractions)) {
+    throw new TypeError("input.fractions must be a map of finite numbers")
+  }
+  if (!members) throw new TypeError("input vector must be declared in actor config")
+  const normalized = Object.fromEntries(members.map(member => [member, 0]))
+  for (const [name, fraction] of Object.entries(fractions)) {
+    if (!Object.hasOwn(normalized, name)) throw new TypeError(`input.fractions contains unknown vector member ${JSON.stringify(name)}`)
+    normalized[name] = finiteScalar(fraction, `input.fractions.${name}`)
+  }
+  return normalized
+}
+
+function hasConflictingContribution(entry, control, key) {
+  const [kind, name] = key.split(":", 2)
+  for (const [candidateKey, contributors] of entry.contributions) {
+    if (!contributors.size) continue
+    const [candidateKind, candidateName] = candidateKey.split(":", 2)
+    if (candidateKey === key && [...contributors.keys()].some(name => name !== control)) return true
+    if (candidateKind === "vector" && entry.vectors[candidateName]?.includes(name)) return true
+    if (kind === "vector" && candidateKind === "attribute" && entry.vectors[name]?.includes(candidateName)) return true
+  }
+  return false
+}
+
+function hasConflictingVectorContribution(entry, _control, vector) {
+  for (const [key, contributors] of entry.contributions) {
+    if (!contributors.size) continue
+    const [kind, name] = key.split(":", 2)
+    if (kind === "attribute" && entry.vectors[vector].includes(name)) return true
+    if (kind === "vector" && name !== vector &&
+        entry.vectors[name]?.some(member => entry.vectors[vector].includes(member))) return true
+  }
+  return false
+}
+
+function effectiveRates(entry) {
+  const rates = completeRates(
+    Object.fromEntries(entry.attributes.map(name => [name, 0])),
+    entry.baseChangeRates,
+  )
+  const contributions = controlRates(entry)
+  for (const name of entry.attributes) rates[name] += contributions[name] ?? 0
+  return rates
+}
+
+function controlRates(entry) {
+  const rates = Object.fromEntries(entry.attributes.map(name => [name, 0]))
+  for (const [key, contributors] of entry.contributions) {
+    const [kind, name] = key.split(":", 2)
+    if (kind === "attribute") {
+      rates[name] = contributors.values().next().value
+      continue
+    }
+    const members = entry.vectors[name]
+    const combined = Object.fromEntries(members.map(member => [member, 0]))
+    for (const fractions of contributors.values()) {
+      for (const member of members) combined[member] += fractions[member]
+    }
+    const magnitude = Math.hypot(...members.map(member => combined[member]))
+    const divisor = magnitude > 1 ? magnitude : 1
+    for (const member of members) {
+      const base = entry.changeRateBases[member]
+      if (!Number.isFinite(base) || base <= 0) {
+        throw new TypeError(`change_rate_bases.${member} must be a positive finite number for control input`)
+      }
+      rates[member] = combined[member] / divisor * base
+    }
+  }
+  return rates
 }
 
 function finiteRecord(value, label) {

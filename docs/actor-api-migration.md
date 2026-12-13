@@ -55,15 +55,19 @@ spreading and component validation behave before finalizing that integration.
 - Vectors are nonempty named groups of distinct actor attributes. A vector can
   be reused by multiple controls or server behaviors. Attribute and vector
   names occupy separate namespaces.
-- A vector input is a fraction map keyed by its member attributes. Multiply
-  each fraction by that attribute's `:change_rate_base` to obtain its
-  current `:change_rate`.
-- If a vector's magnitude exceeds 1, normalize it to magnitude 1. Preserve
-  vectors with magnitude at most 1, including partial input and the zero vector.
-  Apply the same calculation and validation on the browser and server.
+- A vector input is a fraction map keyed by its member attributes. Missing
+  members have fraction zero. Controls bound to the same vector add their
+  fraction maps first; normalize the combined vector only when its magnitude
+  exceeds 1. Multiply each resulting fraction by that attribute's
+  `:change_rate_base` to obtain its current `:change_rate`. Preserve magnitudes
+  at or below 1, including partial input and the zero vector. Apply the same
+  calculation and validation on the browser and server.
 - A direct attribute input supplies a raw change rate, rather than a multiplier.
   Current rates have direction and may be zero. Base rates remain configured
   capacities, including for reconciliation when current rates are zero.
+- The server derives rates for bound controls from their declared inputs and
+  attribute bases. It does not accept client supplied change rates as control
+  authority. Boundary rules apply after contributions are combined.
 
 Validate configuration and bindings early. Reject unknown actors, attributes,
 vectors and vector members, invalid boundary definitions, and invalid rates.
@@ -82,8 +86,17 @@ Controls are independent of the rendered element and may influence multiple
 actors or values. An actor may receive influence from multiple controls. Input
 availability determines whether a control can produce new influence; disabling
 it does not itself stop, replace, or invalidate an active course. Enforce that
-availability on the browser and server. The policy for keys held while a
-control is disabled and then re-enabled remains open.
+availability on the browser and server. Controls have an `:enabled` boolean,
+defaulting to `true`. Their `:resume_held_keys` boolean also defaults to `true`;
+when false, a key held through a disable/re-enable cycle must be released and
+pressed again before it produces input. Disabling a control preserves its
+existing input contributions and does not change active course state.
+
+Contributions bound to the same vector are summed as fractions before
+normalization. Direct attribute inputs bound to the same attribute and inputs
+from different vectors that overlap an attribute do not yet have a composition
+rule; the runtime reports an error for those combinations without rejecting
+the declaration globally.
 
 An actor may declare an `:initial_course`. The current action course can be
 changed later by a server event or input behavior. Courses address named

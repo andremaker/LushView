@@ -112,10 +112,15 @@ defmodule LushView.Actor do
       options = keyword_or_map_options!(options, path)
       type = Map.get(options, :type)
       unless is_atom(type), do: fail!("#{path}.type", "must be an atom")
+      enabled = Map.get(options, :enabled, true)
+      unless is_boolean(enabled), do: fail!("#{path}.enabled", "must be a boolean")
+      resume_held_keys = Map.get(options, :resume_held_keys, true)
+      unless is_boolean(resume_held_keys), do: fail!("#{path}.resume_held_keys", "must be a boolean")
       inputs = Map.get(options, :inputs)
       unless is_list(inputs) and inputs != [], do: fail!("#{path}.inputs", "must be a nonempty list of inputs")
       Enum.each(inputs, &validate_binding!(&1, actors, path))
 
+      options = options |> Map.put(:enabled, enabled) |> Map.put(:resume_held_keys, resume_held_keys)
       Map.put(normalized, name, options)
     end)
   end

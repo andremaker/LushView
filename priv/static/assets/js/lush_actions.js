@@ -121,6 +121,11 @@ export function createLushActionsHook({
       let actorSnapshotRef = null
       const lastActorReports = new Map()
       const courses = new Map()
+      const heldKeys = new Set()
+      const blockedHeldKeys = new Map()
+      const controlAvailability = new Map()
+      const keyboardControlName = root.getAttribute?.("data-lush-control")
+      const keyboardTarget = globalThis.document?.addEventListener ? globalThis.document : root
 
       function actionCourseElements() {
         const elements = [...(root.querySelectorAll?.(`[${ACTION_COURSE_ATTRIBUTE}]`) || [])]
@@ -194,6 +199,7 @@ export function createLushActionsHook({
         if (result.accepted && providedActorAdapter && typeof onActorState === "function") {
           onActorState(snapshot.actor, result.state, result)
         }
+        updateKeyboardAvailability()
       }
 
       function reportActorSample(actor) {
@@ -223,6 +229,132 @@ export function createLushActionsHook({
         } catch (_error) {
           return false
         }
+      }
+
+      function reportControlInput(actor, control, input) {
+        if (destroyed || typeof hook.pushEvent !== "function") return false
+        const now = performance.now()
+        const result = actorAdapter.applyControlInput(actor, control, input, now)
+        if (!result?.accepted) return false
+        const payload = {
+          actor,
+          sampled_at_ms: now,
+          values: result.state.values,
+          change_rates: result.state.changeRates,
+          control,
+          input,
+        }
+        if (estimatedServerMinusClientMs !== null) {
+          payload.position_server_timestamp_ms = now + estimatedServerMinusClientMs
+        } else {
+          payload.position_age_ms = estimatedOneWayMs
+        }
+        try {
+          hook.pushEvent("lush:actor_sample", payload, reply => {
+            if (destroyed || reply?.accepted !== false || !reply.sample) return
+            receiveActorSnapshot({actor, ...reply.sample})
+          })
+          return true
+        } catch (_error) {
+          return false
+        }
+      }
+
+      function controlEntries() {
+        if (!keyboardControlName) return []
+        const entries = []
+        for (const actor of actorAdapter.listActors()) {
+          const control = actorAdapter.getControls(actor)?.[keyboardControlName]
+          if (control?.type === "keyboard") entries.push({actor, control})
+        }
+        return entries
+      }
+
+      function vectorFractions(actor, vectorName, keys = heldKeys, blocked = new Set()) {
+        const members = actorAdapter.getVectors(actor)?.[vectorName]
+        if (!members) return null
+        const fractions = Object.fromEntries(members.map(member => [member, 0]))
+        const directionByKey = {
+          ArrowLeft: [0, -1], a: [0, -1], A: [0, -1],
+          ArrowRight: [0, 1], d: [0, 1], D: [0, 1],
+          ArrowUp: [1, -1], w: [1, -1], W: [1, -1],
+          ArrowDown: [1, 1], s: [1, 1], S: [1, 1],
+        }
+        for (const key of keys) {
+          if (blocked.has(key)) continue
+          const direction = directionByKey[key]
+          if (!direction) continue
+          const axis = direction[0]
+          if (members[axis]) fractions[members[axis]] += direction[1]
+        }
+        return fractions
+      }
+
+      function sendKeyboardState({resume = false, waitForFreshPress = false, onlyActor = null} = {}) {
+        for (const {actor, control} of controlEntries()) {
+          if (onlyActor && actor !== onlyActor) continue
+          const availabilityKey = `${actor}:${keyboardControlName}`
+          if (control.enabled === false) continue
+          let blocked = blockedHeldKeys.get(availabilityKey) || new Set()
+          if (waitForFreshPress) {
+            blocked = new Set(heldKeys)
+            blockedHeldKeys.set(availabilityKey, blocked)
+          } else if (resume) {
+            blockedHeldKeys.delete(availabilityKey)
+            blocked = new Set()
+          }
+          for (const input of control.inputs) {
+            if (input.actor !== actor || input.kind !== "vector") continue
+            const fractions = vectorFractions(actor, input.name, heldKeys, blocked)
+            if (!fractions) continue
+            reportControlInput(actor, keyboardControlName, {
+              kind: "vector", name: input.name, fractions,
+            })
+          }
+        }
+      }
+
+      function updateKeyboardAvailability() {
+        if (!keyboardControlName) return
+        for (const {actor, control} of controlEntries()) {
+          const key = `${actor}:${keyboardControlName}`
+          const enabled = control.enabled !== false
+          const wasEnabled = controlAvailability.get(key)
+          controlAvailability.set(key, enabled)
+          if (enabled && wasEnabled === false) {
+            sendKeyboardState({
+              resume: control.resume_held_keys !== false,
+              waitForFreshPress: control.resume_held_keys === false,
+              onlyActor: actor,
+            })
+          }
+        }
+      }
+
+      function keyboardEventKey(event) {
+        return ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "a", "A", "d", "D", "w", "W", "s", "S"]
+          .includes(event.key)
+      }
+
+      function onKeyDown(event) {
+        if (!keyboardControlName || !keyboardEventKey(event)) return
+        if (event.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "")) return
+        if (heldKeys.has(event.key)) return
+        heldKeys.add(event.key)
+        sendKeyboardState()
+      }
+
+      function onKeyUp(event) {
+        if (!keyboardControlName || !keyboardEventKey(event)) return
+        heldKeys.delete(event.key)
+        for (const blocked of blockedHeldKeys.values()) blocked.delete(event.key)
+        sendKeyboardState()
+      }
+
+      function onWindowBlur() {
+        heldKeys.clear()
+        for (const blocked of blockedHeldKeys.values()) blocked.clear()
+        sendKeyboardState()
       }
 
       function syncClock() {
@@ -280,6 +412,9 @@ export function createLushActionsHook({
         controller?.remove()
         root.removeEventListener("click", onClick)
         root.removeEventListener("lush:action:handoff", onHandoff)
+        keyboardTarget.removeEventListener?.("keydown", onKeyDown)
+        keyboardTarget.removeEventListener?.("keyup", onKeyUp)
+        globalThis.window?.removeEventListener?.("blur", onWindowBlur)
         if (rootCleanups.get(root) === cleanup) rootCleanups.delete(root)
         for (const [id, request] of pending) {
           clearTimeout(request.timer)
@@ -287,6 +422,9 @@ export function createLushActionsHook({
         }
         pending.clear()
         lastActorReports.clear()
+        heldKeys.clear()
+        blockedHeldKeys.clear()
+        controlAvailability.clear()
       }
 
       function getPositionTiming() {
@@ -353,6 +491,7 @@ export function createLushActionsHook({
         needsClockSync: () => !clockSyncStarted,
         actorAdapter,
         reportActorSample,
+        reportControlInput,
       }
       root.__lushPositionTiming = getPositionTiming
       rootCleanups.set(root, cleanup)
@@ -361,6 +500,12 @@ export function createLushActionsHook({
       syncClock()
       root.addEventListener("lush:action:handoff", onHandoff)
       actorSnapshotRef = hook.handleEvent?.("lush:actor_snapshot", receiveActorSnapshot) || null
+      if (keyboardControlName) {
+        keyboardTarget.addEventListener?.("keydown", onKeyDown)
+        keyboardTarget.addEventListener?.("keyup", onKeyUp)
+        globalThis.window?.addEventListener?.("blur", onWindowBlur)
+        updateKeyboardAvailability()
+      }
     },
 
     updated() {

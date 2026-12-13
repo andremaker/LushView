@@ -75,12 +75,20 @@ defmodule LushView.ActorRuntime do
       actor_name ->
         actor_state = get_in(runtime, [@actors_key, actor_name])
 
-        with {:ok, report} <- normalize_client_report(params, actor_state),
+        with {:ok, socket, actor_state, _controlled?} <-
+               apply_reported_control(params, actor_name, actor_state, socket, now_ms),
+             {:ok, report} <- normalize_client_report(params, actor_state),
+             report <- Map.put(report, :change_rates, current_change_rates(actor_state)),
              {:ok, socket} <- reconcile(socket, actor_name, report, now_ms) do
-          {:halt, %{accepted: true, actor: actor_string}, socket}
+          actor_state = get_in(runtime(socket), [@actors_key, actor_name])
+          sample = actor_sample(actor_state, now_ms, runtime(socket))
+          {:halt, %{accepted: true, actor: actor_string, sample: sample}, socket}
         else
+          {:error, _reason, _socket} ->
+            {:halt, %{accepted: false, actor: actor_string, sample: actor_sample(actor_state, now_ms, runtime(socket))}, socket}
+
           _invalid_report ->
-            {:halt, %{accepted: false}, socket}
+            {:halt, %{accepted: false, actor: actor_string, sample: actor_sample(actor_state, now_ms, runtime(socket))}, socket}
         end
     end
   end
@@ -93,7 +101,7 @@ defmodule LushView.ActorRuntime do
   @doc false
   def initialize(
         socket,
-        %{actors: actors},
+        %{actors: actors, controls: controls},
         assign_name,
         sampled_at \\ System.monotonic_time(:millisecond)
       )
@@ -105,7 +113,8 @@ defmodule LushView.ActorRuntime do
             {attribute,
              %{
                value: Map.fetch!(definition, :value),
-               change_rate: Map.get(definition, :change_rate, 0),
+               change_rate: Map.get(definition, :change_rate) || 0,
+               uncontrolled_change_rate: Map.get(definition, :change_rate) || 0,
                change_rate_base: Map.get(definition, :change_rate_base),
                boundaries: Map.get(definition, :boundaries),
                sampled_at: sampled_at
@@ -114,6 +123,7 @@ defmodule LushView.ActorRuntime do
 
         {actor_name,
          %{
+           name: actor_name,
            attributes: attributes,
            vectors: actor_config.vectors,
            targets: %{},
@@ -124,8 +134,224 @@ defmodule LushView.ActorRuntime do
          }}
       end)
 
-    socket = update_runtime(socket, %{@actors_key => actor_states, @assign_key => assign_name})
+    controls = Map.new(controls, fn {name, control} -> {name, Map.put_new(control, :enabled, true)} end)
+
+    socket =
+      update_runtime(socket, %{
+        @actors_key => actor_states,
+        @assign_key => assign_name,
+        controls: controls,
+        control_contributions: %{}
+      })
+
     publish_actor_snapshots(socket, actor_states, sampled_at)
+  end
+
+  @doc "Applies a validated input and recomputes rates from all active control contributions."
+  def apply_control_input(socket, control_name, binding, input,
+        now_ms \\ System.monotonic_time(:millisecond))
+
+  def apply_control_input(socket, control_name, {actor_name, kind, target_name} = binding, input, now_ms)
+      when is_atom(control_name) and is_atom(actor_name) and kind in [:attribute, :vector] and
+             is_atom(target_name) and is_number(now_ms) do
+    do_apply_control_input(socket, control_name, binding, input, now_ms, true)
+  end
+
+  def apply_control_input(_socket, _control, _binding, _input, _now_ms),
+    do: raise(ArgumentError, "invalid actor control input")
+
+  defp do_apply_control_input(socket, control_name, {actor_name, kind, target_name} = binding, input,
+         now_ms, publish?) do
+    runtime = runtime(socket)
+    control = Map.get(runtime, :controls, %{}) |> Map.get(control_name)
+    actor_state = get_in(runtime, [@actors_key, actor_name])
+
+    with %{} = control <- control || {:error, :unknown_control},
+         true <- Map.get(control, :enabled, true) || {:error, :control_disabled},
+         true <- binding in Map.get(control, :inputs, []) || {:error, :unbound_control_input},
+         %{attributes: _attributes} = actor_state <- actor_state || {:error, :unknown_actor},
+         {:ok, contribution} <- normalize_control_input(actor_state, kind, target_name, input) do
+      contribution_key = {control_name, actor_name, kind, target_name}
+      contributions = Map.put(Map.get(runtime, :control_contributions, %{}), contribution_key, contribution)
+
+      case control_rates_for_actor(actor_state, actor_name, contributions) do
+        {:error, reason} ->
+          {:error, reason, socket}
+
+        {:ok, rates} ->
+          socket = advance(socket, now_ms, false)
+          runtime = runtime(socket)
+          actor_state = get_in(runtime, [@actors_key, actor_name])
+          actor_state = apply_control_rates(actor_state, rates)
+          controlled_attributes = Map.keys(rates)
+          actor_state = %{
+            actor_state
+            | targets: Map.drop(actor_state.targets, controlled_attributes),
+              target_change_rates: Map.drop(actor_state.target_change_rates, controlled_attributes),
+              target_sampled_at: now_ms
+          }
+
+          socket = update_actor_state(socket, actor_name, actor_state)
+          socket = update_runtime(socket, %{control_contributions: contributions})
+        socket =
+          if publish?,
+            do: publish_actor_snapshots(socket, %{actor_name => actor_state}, now_ms),
+            else: update_actor_assign(socket, %{actor_name => actor_state}, now_ms)
+
+      {:ok, schedule_actor_tick(socket)}
+      end
+    else
+      {:error, reason} -> {:error, reason, socket}
+      false -> {:error, :control_unavailable, socket}
+      nil -> {:error, :unknown_actor, socket}
+      _invalid -> {:error, :invalid_control_input, socket}
+    end
+  end
+
+  @doc "Changes whether a configured control may produce new inputs."
+  def set_control_enabled(socket, control_name, enabled)
+      when is_atom(control_name) and is_boolean(enabled) do
+    runtime = runtime(socket)
+
+    case Map.fetch(Map.get(runtime, :controls, %{}), control_name) do
+      {:ok, control} ->
+        controls = Map.put(runtime.controls, control_name, Map.put(control, :enabled, enabled))
+        socket = update_runtime(socket, %{controls: controls})
+
+        actors =
+          control.inputs
+          |> Enum.map(&elem(&1, 0))
+          |> Enum.uniq()
+          |> Map.new(fn actor_name ->
+            {actor_name, get_in(runtime(socket), [@actors_key, actor_name])}
+          end)
+          |> Enum.reject(fn {_actor_name, actor_state} -> is_nil(actor_state) end)
+          |> Map.new()
+
+        {:ok, publish_actor_snapshots(socket, actors, System.monotonic_time(:millisecond))}
+
+      :error ->
+        {:error, :unknown_control, socket}
+    end
+  end
+
+  def set_control_enabled(socket, _control_name, _enabled),
+    do: {:error, :invalid_control_availability, socket}
+
+  defp normalize_control_input(actor_state, :vector, vector_name, fractions) when is_map(fractions) do
+    case Map.fetch(actor_state.vectors, vector_name) do
+      :error -> {:error, :unknown_vector}
+      {:ok, members} ->
+        with {:ok, fractions} <- normalize_vector_fractions(fractions, members) do
+          {:ok, %{kind: :vector, name: vector_name, members: members, fractions: fractions}}
+        end
+    end
+  end
+
+  defp normalize_control_input(actor_state, :attribute, attribute, change_rate) do
+    case Map.get(actor_state.attributes, attribute) do
+      nil -> {:error, :unknown_attribute}
+      _state ->
+        if finite_number?(change_rate),
+          do: {:ok, %{kind: :attribute, name: attribute, change_rate: change_rate}},
+          else: {:error, :invalid_change_rate}
+    end
+  end
+
+  defp normalize_control_input(_actor_state, _kind, _name, _input),
+    do: {:error, :invalid_control_input}
+
+  defp normalize_vector_fractions(fractions, members) do
+    normalized = Enum.reduce_while(fractions, {:ok, %{}}, fn {raw_name, fraction}, {:ok, acc} ->
+      case declared_attribute_name(members, raw_name) do
+        nil -> {:halt, {:error, :unknown_vector_attribute}}
+        name when is_map_key(acc, name) -> {:halt, {:error, :duplicate_vector_attribute}}
+        name ->
+          if finite_number?(fraction),
+            do: {:cont, {:ok, Map.put(acc, name, fraction)}},
+            else: {:halt, {:error, :invalid_vector_fraction}}
+      end
+    end)
+
+    with {:ok, partial} <- normalized do
+      complete = Map.new(members, fn name -> {name, Map.get(partial, name, 0)} end)
+      {:ok, complete}
+    end
+  end
+
+  defp declared_attribute_name(attributes, name) when is_atom(name),
+    do: if(name in attributes, do: name)
+
+  defp declared_attribute_name(attributes, name) when is_binary(name),
+    do: Enum.find(attributes, &(Atom.to_string(&1) == name))
+
+  defp declared_attribute_name(_attributes, _name), do: nil
+
+  defp control_rates_for_actor(actor_state, actor_name, contributions) do
+    actor_contributions =
+      Enum.filter(contributions, fn {{_control, actor, _kind, _name}, _input} -> actor == actor_name end)
+
+    vector_contributions =
+      Enum.filter(actor_contributions, fn {{_control, _actor, _kind, _name}, input} -> input.kind == :vector end)
+
+    attribute_contributions =
+      Enum.filter(actor_contributions, fn {{_control, _actor, _kind, _name}, input} -> input.kind == :attribute end)
+
+    vector_rates =
+      vector_contributions
+      |> Enum.group_by(fn {{_control, _actor, _kind, name}, _input} -> name end)
+      |> Enum.reduce_while({:ok, %{}}, fn {vector_name, entries}, {:ok, rates} ->
+        members = hd(entries) |> elem(1) |> Map.fetch!(:members)
+        fractions =
+          Enum.reduce(entries, Map.new(members, &{&1, 0}), fn {_key, input}, acc ->
+            Map.merge(acc, input.fractions, fn _name, a, b -> a + b end)
+          end)
+
+        magnitude = fractions |> Map.values() |> Enum.map(&(&1 * &1)) |> Enum.sum() |> :math.sqrt()
+        fractions =
+          if magnitude > 1,
+            do: Map.new(fractions, fn {name, value} -> {name, value / magnitude} end),
+            else: fractions
+
+        rates_for_vector =
+          Map.new(fractions, fn {name, fraction} ->
+            {name, fraction * Map.fetch!(actor_state.attributes, name).change_rate_base}
+          end)
+
+        case merge_disjoint_rates(rates, rates_for_vector, {:overlapping_vectors, vector_name}) do
+          {:ok, rates} -> {:cont, {:ok, rates}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+
+    with {:ok, vector_rates} <- vector_rates do
+      Enum.reduce_while(attribute_contributions, {:ok, vector_rates}, fn {{_control, _actor, _kind, name}, input}, {:ok, rates} ->
+        if Map.has_key?(rates, name) do
+          {:halt, {:error, {:overlapping_control_inputs, name}}}
+        else
+          {:cont, {:ok, Map.put(rates, name, input.change_rate)}}
+        end
+      end)
+    end
+  end
+
+  defp merge_disjoint_rates(acc, addition, error) do
+    case Enum.find(Map.keys(addition), &Map.has_key?(acc, &1)) do
+      nil -> {:ok, Map.merge(acc, addition)}
+      name -> {:error, {error, name}}
+    end
+  end
+
+  defp apply_control_rates(actor_state, rates) do
+    attributes =
+      Enum.reduce(rates, actor_state.attributes, fn {name, contribution}, attributes ->
+        state = Map.fetch!(attributes, name)
+        combined = state.uncontrolled_change_rate + contribution
+        {_value, effective_rate} = clamp_and_constrain(state.value, combined, state.boundaries)
+        Map.put(attributes, name, %{state | change_rate: effective_rate})
+      end)
+
+    %{actor_state | attributes: attributes}
   end
 
   @doc "Advances every actor attribute to `now_ms` and projects its scalar value."
@@ -402,6 +628,65 @@ defmodule LushView.ActorRuntime do
     end
   end
 
+  defp apply_reported_control(params, actor_name, actor_state, socket, now_ms) do
+    control_raw = param(params, :control)
+    input = param(params, :input)
+
+    case {control_raw, input} do
+      {nil, nil} ->
+        {:ok, socket, actor_state, false}
+
+      {control_name, input} when is_binary(control_name) and is_map(input) ->
+        controls = Map.get(runtime(socket), :controls, %{})
+
+        case find_named_key(controls, control_name) do
+          nil ->
+            {:error, :unknown_control, socket}
+
+          control_atom ->
+            control = Map.fetch!(controls, control_atom)
+            kind = case param(input, :kind) do "vector" -> :vector; "attribute" -> :attribute; _ -> nil end
+            name_raw = param(input, :name)
+
+            binding =
+              Enum.find(control.inputs, fn {actor, input_kind, name} ->
+                actor == actor_name and input_kind == kind and Atom.to_string(name) == name_raw
+              end)
+
+            if is_nil(binding) do
+              {:error, :unbound_control_input, socket}
+            else
+              input_value =
+                case kind do
+                  :vector -> param(input, :fractions)
+                  :attribute -> param(input, :change_rate)
+                  _ -> nil
+                end
+
+              case do_apply_control_input(socket, control_atom, binding, input_value, now_ms, false) do
+                {:ok, socket} ->
+                  {:ok, socket, get_in(runtime(socket), [@actors_key, actor_name]), true}
+
+                {:error, reason, socket} ->
+                  {:error, reason, socket}
+              end
+            end
+        end
+
+      _partial_control ->
+        {:error, :invalid_control_input, socket}
+    end
+  end
+
+  defp find_named_key(map, name) do
+    Enum.find_value(map, fn {key, _value} ->
+      if Atom.to_string(key) == name, do: key
+    end)
+  end
+
+  defp current_change_rates(actor_state),
+    do: Map.new(actor_state.attributes, fn {name, state} -> {name, state.change_rate} end)
+
   defp normalize_named_values(values, attributes) when is_map(values) do
     Enum.reduce_while(values, {:ok, %{}}, fn {raw_name, value}, {:ok, normalized} ->
       case declared_attribute(attributes, raw_name) do
@@ -433,12 +718,19 @@ defmodule LushView.ActorRuntime do
   end
 
   defp project_actor_samples(socket, assign_name, current_assign, actors, now_ms) do
+    controls = Map.get(runtime(socket), :controls, %{})
+
     next_assign =
       Enum.reduce(actors, current_assign, fn {actor_name, actor_state}, assign ->
         actor = Map.get(assign, actor_name, %{})
         values = Map.new(actor_state.attributes, fn {name, state} -> {name, state.value} end)
-        sample = actor_sample(actor_state, now_ms)
-        metadata = Map.get(actor, :__lush__, %{}) |> Map.put(:sample, sample)
+        sample = actor_sample(actor_state, now_ms, runtime(socket))
+        metadata =
+          actor
+          |> Map.get(:__lush__, %{})
+          |> Map.put(:controls, actor_controls(controls, actor_name))
+          |> Map.put(:sample, Map.put(sample, :course, Map.get(actor_state, :active_course)))
+
         actor = actor |> Map.merge(values) |> Map.put(:__lush__, metadata)
         Map.put(assign, actor_name, actor)
       end)
@@ -454,7 +746,11 @@ defmodule LushView.ActorRuntime do
 
     if Phoenix.LiveView.connected?(socket) do
       Enum.reduce(actor_states, socket, fn {actor_name, actor_state}, socket ->
-        push_event(socket, @snapshot_event, actor_snapshot(actor_name, actor_state, sampled_at))
+        push_event(
+          socket,
+          @snapshot_event,
+          actor_snapshot(actor_name, actor_state, sampled_at, runtime)
+        )
       end)
     else
       socket
@@ -468,20 +764,26 @@ defmodule LushView.ActorRuntime do
     project_actor_samples(socket, assign_name, current_assign, actor_states, sampled_at)
   end
 
-  defp actor_sample(actor_state, sampled_at) do
+  defp actor_sample(actor_state, sampled_at, runtime) do
     %{
       values: Map.new(actor_state.attributes, fn {name, state} -> {name, state.value} end),
       change_rates: Map.new(actor_state.attributes, fn {name, state} -> {name, state.change_rate} end),
+      uncontrolled_change_rates:
+        Map.new(actor_state.attributes, fn {name, state} -> {name, state.uncontrolled_change_rate} end),
+      control_inputs: control_input_snapshot(runtime, actor_state),
       sampled_at_ms: sampled_at
     }
   end
 
-  defp actor_snapshot(actor_name, actor_state, sampled_at) do
+  defp actor_snapshot(actor_name, actor_state, sampled_at, runtime) do
+    controls = actor_controls(Map.get(runtime, :controls, %{}), actor_name)
+
     %{
       actor: Atom.to_string(actor_name),
       sampled_at_ms: sampled_at,
       values: string_keyed(actor_state.attributes, & &1.value),
       change_rates: string_keyed(actor_state.attributes, & &1.change_rate),
+      uncontrolled_change_rates: string_keyed(actor_state.attributes, & &1.uncontrolled_change_rate),
       change_rate_bases: string_keyed(actor_state.attributes, & &1.change_rate_base),
       boundaries:
         actor_state.attributes
@@ -490,8 +792,57 @@ defmodule LushView.ActorRuntime do
       vectors: Map.new(actor_state.vectors, fn {name, members} ->
         {Atom.to_string(name), Enum.map(members, &Atom.to_string/1)}
       end),
-      reconciliation: actor_state.reconciliation
+      reconciliation: actor_state.reconciliation,
+      controls: serializable_controls(controls),
+      control_inputs: control_input_snapshot(runtime, actor_state),
+      course: Map.get(actor_state, :active_course)
     }
+  end
+
+  defp actor_controls(controls, actor_name) do
+    Enum.filter(controls, fn {_control_name, control} ->
+      Enum.any?(control.inputs, fn {actor, _kind, _name} -> actor == actor_name end)
+    end)
+    |> Map.new()
+  end
+
+  defp serializable_controls(controls) do
+    Map.new(controls, fn {control_name, control} ->
+      inputs =
+        Enum.map(control.inputs, fn {actor, kind, name} ->
+          %{actor: Atom.to_string(actor), kind: Atom.to_string(kind), name: Atom.to_string(name)}
+        end)
+
+      {Atom.to_string(control_name), %{
+        type: Atom.to_string(control.type),
+        enabled: control.enabled,
+        resume_held_keys: control.resume_held_keys,
+        inputs: inputs
+      }}
+    end)
+  end
+
+  defp control_input_snapshot(runtime, actor_state) do
+    runtime
+    |> Map.get(:control_contributions, %{})
+    |> Enum.filter(fn {{_control, actor, _kind, _name}, _input} -> actor == actor_state.name end)
+    |> Enum.group_by(fn {{control, _actor, _kind, _name}, _input} -> control end)
+    |> Map.new(fn {control, entries} ->
+      inputs =
+        Enum.map(entries, fn {{_control, _actor, _kind, _name}, input} ->
+          base = %{kind: Atom.to_string(input.kind), name: Atom.to_string(input.name)}
+
+          case input.kind do
+            :vector ->
+              Map.put(base, :fractions, Map.new(input.fractions, fn {name, fraction} -> {Atom.to_string(name), fraction} end))
+
+            :attribute ->
+              Map.put(base, :change_rate, input.change_rate)
+          end
+        end)
+
+      {Atom.to_string(control), inputs}
+    end)
   end
 
   defp string_keyed(attributes, value_fun) do
@@ -515,11 +866,16 @@ defmodule LushView.ActorRuntime do
     runtime
     |> Map.get(@actors_key, %{})
     |> Enum.any?(fn {_actor_name, actor_state} ->
-      Enum.any?(actor_state.targets, fn {name, target} ->
+      pursuit_active? = Enum.any?(actor_state.targets, fn {name, target} ->
         state = Map.fetch!(actor_state.attributes, name)
         target_rate = Map.get(actor_state.target_change_rates, name, 0)
         abs(target - state.value) > 0.000001 or target_rate != 0
       end)
+
+      direct_motion_active? =
+        Enum.any?(actor_state.attributes, fn {_name, state} -> state.change_rate != 0 end)
+
+      pursuit_active? or direct_motion_active?
     end)
   end
 

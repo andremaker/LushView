@@ -47,6 +47,7 @@ function rootWith(control, target) {
     },
     querySelector() { return null },
     click(event) { listeners.get("click")(event) },
+    key(name, event) { listeners.get(name)?.(event) },
     handoff(id) { listeners.get("lush:action:handoff")({detail: {id}}) },
     listeners,
     owner,
@@ -340,6 +341,80 @@ assert.equal(root.listeners.size, 0)
 
   assert.equal(eventHandlers.has("lush:actor_snapshot"), false,
     "hook teardown removes the actor snapshot listener")
+}
+
+{
+  const root = rootWith(element("control"), element("target"))
+  root.setAttribute("data-lush-control", "direction_keys")
+  const eventHandlers = new Map()
+  const pushed = []
+  const actorStates = []
+  let now = 1000
+  const clock = mock.method(performance, "now", () => now)
+  const hook = {
+    el: root,
+    handleEvent(name, callback) { eventHandlers.set(name, callback); return name },
+    removeHandleEvent(name) { eventHandlers.delete(name) },
+    pushEvent(name, payload, callback) { pushed.push({name, payload}); callback?.({accepted: true}) },
+  }
+  const lifecycle = createLushActionsHook({
+    onActorState(actor, state) { actorStates.push({actor, state}) },
+  })
+  const snapshot = (sampledAt, enabled, resumeHeld, rates = {x: 0, y: 0}) => eventHandlers.get("lush:actor_snapshot")({
+    actor: "pilot", sampled_at_ms: sampledAt, values: {x: 0, y: 0}, change_rates: rates,
+    change_rate_bases: {x: 100, y: 100}, boundaries: {x: [-100, 100], y: [-100, 100]},
+    vectors: {position: ["x", "y"]}, reconciliation: "server_authoritative",
+    controls: {direction_keys: {
+      type: "keyboard", enabled, resume_held_keys: resumeHeld,
+      inputs: [{actor: "pilot", kind: "vector", name: "position"}],
+    }},
+  })
+
+  try {
+    lifecycle.mounted.call(hook)
+    snapshot(1000, true, true)
+    root.key("keydown", {key: "ArrowRight", target: root})
+    assert.deepEqual(pushed.at(-1).payload.input, {kind: "vector", name: "position", fractions: {x: 1, y: 0}})
+    assert.deepEqual(actorStates.at(-1).state.changeRates, {x: 100, y: 0},
+      "the generic renderer callback receives immediate local prediction")
+    root.key("keydown", {key: "ArrowUp", target: root})
+    assert.ok(Math.abs(actorStates.at(-1).state.changeRates.x - 100 / Math.sqrt(2)) < 1e-9)
+    assert.ok(Math.abs(actorStates.at(-1).state.changeRates.y + 100 / Math.sqrt(2)) < 1e-9)
+    assert.equal(pushed.at(-1).payload.control, "direction_keys")
+    assert.equal(pushed.at(-1).name, "lush:actor_sample")
+
+    const reportsBeforeDisable = pushed.filter(event => event.name === "lush:actor_sample").length
+    snapshot(1100, false, true, {x: 100 / Math.sqrt(2), y: -100 / Math.sqrt(2)})
+    root.key("keydown", {key: "ArrowDown", target: root})
+    assert.equal(pushed.filter(event => event.name === "lush:actor_sample").length, reportsBeforeDisable,
+      "disabled controls track keys without transmitting new inputs")
+    root.key("keyup", {key: "ArrowRight", target: root})
+    root.key("keyup", {key: "ArrowUp", target: root})
+    snapshot(1200, true, true, {x: 100 / Math.sqrt(2), y: -100 / Math.sqrt(2)})
+    assert.deepEqual(pushed.at(-1).payload.input.fractions, {x: 0, y: 1},
+      "the default policy resumes keys still held when the control becomes enabled")
+
+    snapshot(1300, false, false, {x: 0, y: 100})
+    root.key("keyup", {key: "ArrowDown", target: root})
+    root.key("keydown", {key: "ArrowUp", target: root})
+    snapshot(1400, true, false, {x: 0, y: 100})
+    assert.deepEqual(pushed.at(-1).payload.input.fractions, {x: 0, y: 0},
+      "wait-for-release mode clears retained input and blocks keys held during re-enable")
+    const reportsBeforeBlockedRepeat = pushed.filter(event => event.name === "lush:actor_sample").length
+    root.key("keydown", {key: "ArrowUp", target: root})
+    assert.equal(pushed.filter(event => event.name === "lush:actor_sample").length, reportsBeforeBlockedRepeat,
+      "a key held across re-enable must be released before it can contribute")
+    root.key("keyup", {key: "ArrowUp", target: root})
+    root.key("keydown", {key: "ArrowUp", target: root})
+    assert.deepEqual(pushed.at(-1).payload.input.fractions, {x: 0, y: -1})
+    assert.equal(actorStates.length, 11,
+      "every accepted local input has one state writer; snapshots do not create report feedback")
+  } finally {
+    lifecycle.destroyed.call(hook)
+    clock.mock.restore()
+  }
+  assert.equal(root.listeners.has("keydown"), false)
+  assert.equal(root.listeners.has("keyup"), false)
 }
 
 console.log("Lush action delegation, actor snapshots, and cleanup checks passed")

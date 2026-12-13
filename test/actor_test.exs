@@ -109,6 +109,7 @@ defmodule LushView.ActorTest do
     assert config.actors.circle.application_option == :keep
     assert config.controls.direction_keys.inputs == [{:circle, :vector, :direction}]
     assert config.controls.direction_keys.enabled == false
+    assert config.controls.direction_keys.resume_held_keys
     assert config.controls.direction_keys.application_option == :keep
   end
 
@@ -194,6 +195,30 @@ defmodule LushView.ActorTest do
         ]
       )
     end
+  end
+
+  test "control availability and held-key resume options must be booleans" do
+    base = [actors: [circle: [attributes: %{x: %{value: 0, change_rate_base: 10}}, vectors: [direction: [:x]]]]]
+
+    assert_raise ArgumentError, ~r/controls.move.enabled.*boolean/, fn ->
+      Actor.validate!(
+        Keyword.put(base, :controls, [move: [type: :keyboard, enabled: :sometimes, inputs: [{:circle, :vector, :direction}]]])
+      )
+    end
+
+    assert_raise ArgumentError, ~r/controls.move.resume_held_keys.*boolean/, fn ->
+      Actor.validate!(
+        Keyword.put(base, :controls, [move: [type: :keyboard, resume_held_keys: :immediate, inputs: [{:circle, :vector, :direction}]]])
+      )
+    end
+
+    config =
+      Actor.validate!(
+        Keyword.put(base, :controls, [move: [type: :keyboard, inputs: [{:circle, :vector, :direction}]]])
+      )
+
+    assert config.controls.move.enabled
+    assert config.controls.move.resume_held_keys
   end
 
   test "validates numeric boundaries and ascending integer ranges" do

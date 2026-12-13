@@ -1,0 +1,44 @@
+{
+  "vector_cases": [
+    {
+      "name": "partial input preserves subunit magnitude",
+      "bases": {"x": 20, "y": 10},
+      "contributions": [{"x": 0.5}],
+      "combined_fractions": {"x": 0.5, "y": 0},
+      "normalized_fractions": {"x": 0.5, "y": 0},
+      "expected_rates": {"x": 10, "y": 0}
+    },
+    {
+      "name": "overlapping controls add before normalizing",
+      "bases": {"x": 20, "y": 10},
+      "contributions": [{"x": 0.75, "y": 0.75}, {"x": 0.75, "y": 0.75}],
+      "combined_fractions": {"x": 1.5, "y": 1.5},
+      "normalized_fractions": {"x": 0.7071067811865475, "y": 0.7071067811865475},
+      "expected_rates": {"x": 14.14213562373095, "y": 7.071067811865475}
+    },
+    {
+      "name": "orthogonal contributions normalize only after addition",
+      "bases": {"x": 20, "y": 10},
+      "contributions": [{"x": 1}, {"y": 1}],
+      "combined_fractions": {"x": 1, "y": 1},
+      "normalized_fractions": {"x": 0.7071067811865475, "y": 0.7071067811865475},
+      "expected_rates": {"x": 14.14213562373095, "y": 7.071067811865475}
+    }
+  ],
+  "attribute_cases": [
+    {
+      "name": "direct attribute control uses raw change rate",
+      "change_rate": -0.25,
+      "value": 0.5,
+      "boundaries": [0, 1],
+      "expected_change_rate": -0.25
+    },
+    {
+      "name": "outward direct rate is stopped at a boundary",
+      "change_rate": -0.25,
+      "value": 0,
+      "boundaries": [0, 1],
+      "expected_change_rate": 0
+    }
+  ]
+}
