@@ -33,6 +33,9 @@ function actionControl(event, root) {
 export function createLushActorHook({
   actorAdapter: providedActorAdapter,
   onActorState,
+  beforeUpdate,
+  onUpdate,
+  onBindingUpdate,
   actorSnapThreshold,
   actorReportIntervalMs = 0,
   beforeInput,
@@ -61,6 +64,9 @@ export function createLushActorHook({
       const actorRenderer = createActorRenderer({
         root,
         getActorState: (actor, nowMs) => actorAdapter.getState(actor, nowMs),
+        beforeUpdate,
+        onUpdate,
+        onBindingUpdate,
       })
       const controller = globalThis.document?.createElement?.("span") || null
       if (controller) {

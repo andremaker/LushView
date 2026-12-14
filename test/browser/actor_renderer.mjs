@@ -25,20 +25,74 @@ function bindingRoot(elements) {
 }
 
 {
+  const target = boundElement("pilot", {x: "data-x"}, {"data-x": "0"})
+  let frame
+  globalThis.requestAnimationFrame = callback => { frame = callback; return 1 }
+  globalThis.cancelAnimationFrame = () => { frame = null }
+  const updates = []
+  const renderer = createActorRenderer({
+    root: bindingRoot([target]),
+    getActorState: (_actor, now) => ({values: {x: now / 1000}, changeRates: {x: 1}}),
+    onBindingUpdate: update => updates.push(update),
+  })
+  renderer.render("pilot", 1000)
+  frame(2000)
+  assert.deepEqual(updates.map(({element, actor, attribute, binding, value}) =>
+    ({element, actor, attribute, binding, value})), [
+    {element: target, actor: "pilot", attribute: "x", binding: "data-x", value: 1},
+    {element: target, actor: "pilot", attribute: "x", binding: "data-x", value: 2},
+  ], "binding updates notify consumers on initial render and animation frames")
+  renderer.render("pilot", 2000)
+  assert.equal(updates.length, 2, "unchanged bindings do not trigger notifications")
+  renderer.destroy()
+}
+
+{
+  const target = boundElement("pilot", {x: "data-x"}, {"data-x": "0"})
+  const events = []
+  const renderer = createActorRenderer({
+    root: bindingRoot([target]),
+    getActorState: () => ({values: {x: 2}, changeRates: {x: 0}}),
+    beforeUpdate: update => { events.push(["before", target.getAttribute("data-x"), update.value]) },
+    onUpdate: update => events.push(["after", target.getAttribute("data-x"), update.value]),
+  })
+  renderer.render("pilot", 1000)
+  assert.deepEqual(events, [["before", "0", 2], ["after", "2", 2]])
+  renderer.destroy()
+}
+
+{
+  const target = boundElement("pilot", {x: "data-x"}, {"data-x": "0"})
+  const events = []
+  const renderer = createActorRenderer({
+    root: bindingRoot([target]),
+    getActorState: () => ({values: {x: 3}, changeRates: {x: 0}}),
+    beforeUpdate: update => { events.push(update.value); return false },
+    onUpdate: () => events.push("after"),
+  })
+  renderer.render("pilot", 1000)
+  assert.equal(target.getAttribute("data-x"), "0")
+  assert.deepEqual(events, [3], "false lets an interceptor handle the write and suppresses the default update")
+  renderer.destroy()
+}
+
+{
   let frame
   globalThis.requestAnimationFrame = callback => { frame = callback; return 1 }
   globalThis.cancelAnimationFrame = () => { frame = null }
   const position = {x: 0, y: 1.65, z: 0}
   const target = boundElement("pilot", {x: {component: "position", axis: "x"}})
   target.getAttribute = name => name === "position" ? position : target.attrs.get(name) ?? null
-  target.setAttribute = (name, axis, value) => { if (name === "position") position[axis] = value }
+  const updates = []
   const renderer = createActorRenderer({
     root: bindingRoot([target]),
     getActorState: (_actor, now) => ({values: {x: now / 1000}, changeRates: {x: 1}}),
+    beforeUpdate: update => { position.x = update.value; updates.push(update.value); return false },
   })
   renderer.render("pilot", 0)
-  assert.equal(typeof frame, "function", "moving component schedules a frame when initially unchanged")
+  assert.equal(typeof frame, "function", "moving component schedules a frame even when initially unchanged")
   frame(1000)
+  assert.deepEqual(updates, [1])
   assert.deepEqual(position, {x: 1, y: 1.65, z: 0})
   renderer.destroy()
 }
@@ -304,7 +358,8 @@ function bindingRoot(elements) {
       callback?.({server_time_ms: now})
     },
   }
-  const lifecycle = createLushActorHook({})
+  const bindingUpdates = []
+  const lifecycle = createLushActorHook({onBindingUpdate: update => bindingUpdates.push(update)})
   try {
     lifecycle.mounted.call(hook)
     publicInterface = globalThis.window.LushView
@@ -340,6 +395,8 @@ function bindingRoot(elements) {
       "actor snapshots automatically render without an application callback")
     frameCallback(1500)
     assert.equal(target.getAttribute("cx"), "7")
+    assert.deepEqual(bindingUpdates.map(update => update.value), [4, 7],
+      "hook forwards binding update notifications for snapshots and animation frames")
     assert.equal(pushed.some(event => event.name === "lush:actor_sample"), true,
       "accepted local control input is still reported to the server")
   } finally {

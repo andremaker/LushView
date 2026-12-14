@@ -1,10 +1,16 @@
 /** Render named actor state into component roots using the shared logical runtime. */
-export function createActorRenderer({root, getActorState} = {}) {
+export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate, onBindingUpdate} = {}) {
   if (!root || typeof root.querySelectorAll !== "function") {
     throw new TypeError("actor renderer requires a queryable LiveView root")
   }
   if (typeof getActorState !== "function") {
     throw new TypeError("actor renderer requires a logical actor state reader")
+  }
+  for (const [name, callback] of Object.entries({beforeUpdate, onUpdate})) {
+    if (callback !== undefined && typeof callback !== "function") throw new TypeError(`${name} must be a function`)
+  }
+  if (onBindingUpdate !== undefined && typeof onBindingUpdate !== "function") {
+    throw new TypeError("onBindingUpdate must be a function")
   }
 
   let destroyed = false
@@ -50,7 +56,14 @@ export function createActorRenderer({root, getActorState} = {}) {
           const current = element.getAttribute(binding)
           if (current === null) continue
           const rendered = String(value)
-          if (current !== rendered) element.setAttribute(binding, rendered)
+          if (current !== rendered) {
+            const update = {element, actor, attribute: actorAttribute, binding, value}
+            if (beforeUpdate?.(update) !== false) {
+              element.setAttribute(binding, rendered)
+              onUpdate?.(update)
+              onBindingUpdate?.(update)
+            }
+          }
         } else {
           const {component, axis} = binding || {}
           if (typeof component !== "string" || !["x", "y", "z"].includes(axis)) continue
@@ -58,8 +71,12 @@ export function createActorRenderer({root, getActorState} = {}) {
           if (current === null) continue
           const currentValue = typeof current === "object" ? current[axis] : undefined
           if (currentValue !== value) {
-            // A-Frame's component-aware setter preserves the other transform axes.
-            element.setAttribute(component, axis, value)
+            const update = {element, actor, attribute: actorAttribute, binding, value}
+            if (beforeUpdate?.(update) !== false) {
+              element.setAttribute(component, axis, value)
+              onUpdate?.(update)
+              onBindingUpdate?.(update)
+            }
           }
         }
 

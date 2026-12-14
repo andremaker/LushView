@@ -45,20 +45,13 @@ import {createLushActorHook} from "lush_view/priv/static/assets/js/lush_actor_ho
 Hooks.LushActor = createLushActorHook()
 ```
 
-Use `onBindingUpdate` to react when the renderer changes a bound element,
-including during animation frames:
-
-```js
-Hooks.LushActor = createLushActorHook({
-  onBindingUpdate({element, actor, attribute, binding, value}) {
-    // Apply the value to another presentation target if needed.
-  },
-})
-```
-
-The callback runs synchronously after each changed binding is written. `binding`
-is the DOM attribute name or the component and axis mapping. Unchanged values
-do not invoke it. LiveView's `updated()` lifecycle callback remains separate.
+Use `beforeUpdate` to intercept a renderer update before it writes a value.
+Return `false` if the callback handles the write; otherwise Lush applies it.
+Use `onUpdate` to observe a completed default write. Both receive
+`{element, actor, attribute, binding, value}` and run for animation frames.
+The existing `onBindingUpdate` callback remains supported as an alias for
+observing completed default writes. Unchanged values do not invoke callbacks.
+These callbacks are separate from LiveView's `updated()` lifecycle callback.
 
 Attach the actor runtime to a LiveView and declare an actor. This example moves `x` between two pixel positions in a repeating action course:
 
