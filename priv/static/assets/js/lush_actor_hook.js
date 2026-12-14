@@ -33,9 +33,13 @@ function actionControl(event, root) {
 export function createLushActorHook({
   actorAdapter: providedActorAdapter,
   onActorState,
+  beforeInput,
   actorSnapThreshold,
   actorReportIntervalMs = 0,
 }) {
+  if (beforeInput !== undefined && typeof beforeInput !== "function") {
+    throw new TypeError("beforeInput must be a function")
+  }
   return {
     mounted() {
       this._lushActor?.cleanup()
@@ -213,7 +217,29 @@ export function createLushActorHook({
         }
       }
 
+      function dispatchInput(type, control, value, actor = null) {
+        if (destroyed) return false
+        if (beforeInput) {
+          value = beforeInput({control, value, source: type, actor, root})
+          if (value === false) return false
+          if (value && typeof value.then === "function") {
+            throw new TypeError("beforeInput must return synchronously")
+          }
+          if (type === "trigger" ? value !== null : !value || typeof value !== "object" || Array.isArray(value)) {
+            throw new TypeError("beforeInput must return the input value or false")
+          }
+        }
+        if (type === "input") return applyControlInput(actor, control, value)
+        if (type === "pointer") return applyPointerControl(control, value)
+        if (type === "trigger") return applyTriggerControl(control)
+        return false
+      }
+
       function reportControlInput(actor, control, input) {
+        return dispatchInput("input", control, input, actor)
+      }
+
+      function applyControlInput(actor, control, input) {
         if (destroyed || typeof pushEvent !== "function") return false
         const now = performance.now()
         const result = actorAdapter.applyControlInput(actor, control, input, now)
@@ -539,6 +565,10 @@ export function createLushActorHook({
       }
 
       function triggerControl(name) {
+        return dispatchInput("trigger", name, null)
+      }
+
+      function applyTriggerControl(name) {
         const selected = controlConfig(name, "trigger")
         if (!selected) return false
         const {control} = selected
@@ -629,6 +659,10 @@ export function createLushActorHook({
       }
 
       function pointerControl(name, movement) {
+        return dispatchInput("pointer", name, movement)
+      }
+
+      function applyPointerControl(name, movement) {
         const selected = controlConfig(name, "mousemove")
         if (!selected || !movement || typeof movement !== "object") return false
         const {control} = selected

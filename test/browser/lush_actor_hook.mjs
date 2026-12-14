@@ -822,3 +822,80 @@ function captureTimeouts() {
 
 
 console.log("Lush actor hook, actor snapshots, and cleanup checks passed")
+
+// The same interception point must precede local changes and outgoing input.
+{
+  const originalWindow = globalThis.window
+  const windowRef = {}
+  globalThis.window = windowRef
+  const scene = element("scene", {"lush-mousemove": "aim"})
+  const button = element("button", {"lush-click": "cycle"})
+  const root = rootWith(button, scene)
+  root.setAttribute("data-lush-control", "move")
+  const handlers = new Map()
+  const pushed = []
+  const seen = []
+  const timers = captureTimeouts()
+  const clock = mock.method(performance, "now", () => 1000)
+  let reject = false
+  const hook = {
+    el: root,
+    handleEvent(name, callback) { handlers.set(name, callback); return name },
+    removeHandleEvent(name) { handlers.delete(name) },
+    pushEvent(name, payload, callback) { pushed.push({name, payload}); callback?.({accepted: true}) },
+  }
+  const lifecycle = createLushActorHook({
+    beforeInput(context) {
+      seen.push(context)
+      if (reject) return false
+      if (context.source === "input") return {...context.value, fractions: {x: 0, y: 1}}
+      if (context.source === "pointer") return {point: [10, 80]}
+      return context.value
+    },
+  })
+  try {
+    lifecycle.mounted.call(hook)
+    handlers.get("lush:actor_snapshot")({
+      actor: "pilot", sampled_at_ms: 1000, actor_tick_interval_ms: 50,
+      values: {x: 10, y: 20}, change_rates: {x: 0, y: 0},
+      change_rate_bases: {x: 100, y: 100}, boundaries: {x: [0, 200], y: [0, 100]},
+      vectors: {position: ["x", "y"]}, reconciliation: "server_authoritative",
+      controls: {
+        move: {type: "keyboard", enabled: true, inputs: [{actor: "pilot", kind: "vector", name: "position"}]},
+        aim: {type: "mousemove", mode: "target", enabled: true, inputs: [{actor: "pilot", kind: "vector", name: "position"}], input_index: 0, course_id_prefix: "aim"},
+        cycle: {type: "trigger", enabled: true, inputs: [], input_index: 0, course_id_prefix: "cycle", courses: [
+          {actor: "pilot", definition: {repeat: false, steps: [{actions: [{attribute: "x", factors: {add: 20, milliseconds: 1000}, options: {}}], completion: "all"}]}}
+        ]},
+      },
+    })
+    root.key("keydown", {key: "ArrowRight", target: root})
+    assert.deepEqual(pushed.filter(event => event.name === "lush:actor_sample").at(-1).payload.input.fractions, {x: 0, y: 1})
+    assert.deepEqual(windowRef.LushView.actors.get("pilot", {within: root}).state.changeRates, {x: 0, y: 100})
+    assert.equal(windowRef.LushView.controls.pointer("aim", {point: [80, 20]}, {within: root}), true)
+    const local = windowRef.LushView.actors.get("pilot", {within: root}).state
+    assert.deepEqual(local.changeRates, {x: 0, y: 100})
+    timers.runNext(50)
+    assert.deepEqual(pushed.filter(event => event.name === "lush:control_pointer").at(-1).payload.point, [10, 80])
+    assert.equal(windowRef.LushView.controls.trigger("cycle", {within: root}), true)
+    assert.equal(windowRef.LushView.actors.get("pilot", {within: root}).state.courseId, "cycle-1")
+    assert.equal(pushed.filter(event => event.name === "lush:control_trigger").length, 1)
+    assert.deepEqual(seen.map(item => item.source), ["input", "pointer", "trigger"])
+    assert.ok(seen.every(item => item.root === root))
+
+    reject = true
+    const sent = pushed.length
+    const course = windowRef.LushView.actors.get("pilot", {within: root}).state.courseId
+    root.key("keyup", {key: "ArrowRight", target: root})
+    assert.equal(windowRef.LushView.controls.pointer("aim", {point: [100, 50]}, {within: root}), false)
+    assert.equal(windowRef.LushView.controls.trigger("cycle", {within: root}), false)
+    assert.equal(pushed.length, sent, "rejected inputs do not reach the server")
+    assert.equal(windowRef.LushView.actors.get("pilot", {within: root}).state.courseId, course,
+      "rejected inputs do not change the browser actor")
+  } finally {
+    lifecycle.destroyed.call(hook)
+    clock.mock.restore()
+    timers.restore()
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  }
+}
