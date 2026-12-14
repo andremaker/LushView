@@ -4,6 +4,14 @@
 
 LushView lets a LiveView application describe changing values for elements continuously in the browser. It handles local control, browser-side action courses, and synchronization with the server under a reconciliation policy you choose. The same model can drive position, size, opacity, color, or other values; your component decides what each value means visually.
 
+## ⚠️ WARNING: Experimental development phase
+
+LushView is currently in an experimental development phase. Its architecture, implementation, and public API are actively evolving and subject to significant changes.
+
+The documentation serves primarily as a reference for the intended design and developer experience. Some examples and described features may not yet reflect the current implementation.
+
+Production use is not recommended at this stage.
+
 ## What you can build
 
 - Responsive movement and other continuous changes without waiting for a server render on every frame.
