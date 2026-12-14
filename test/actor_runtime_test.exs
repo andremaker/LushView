@@ -1080,6 +1080,710 @@ defmodule LushView.ActorRuntimeTest do
     refute disabled.private.lush_view.controls.sequence.enabled
   end
 
+  test "furthest-progress computes the endpoint from its configured course, not client values" do
+    socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
+
+    moving_course = %{
+      id: "shared-cycle",
+      repeat: true,
+      steps: [LushView.action(:x, rate: 10, milliseconds: 1_000)]
+    }
+
+    stop_course = %{
+      id: "hold",
+      repeat: false,
+      steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+    }
+
+    socket =
+      LushView.lush(socket,
+        actors: [
+          pilot: [
+            attributes: %{x: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}},
+            initial_course: moving_course,
+            reconciliation: %{policy: :furthest_progress}
+          ]
+        ],
+        controls: [motion: [type: :trigger, courses: [{:pilot, stop_course}]]]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:halt, reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{
+                 "control" => "motion",
+                 "input_index" => 1,
+                 "preceding_course" => %{
+                   "id" => "shared-cycle",
+                   "progress" => %{"cycle" => 0, "step_index" => 0, "remaining_ms" => 800},
+                   "values" => %{"x" => 99},
+                   "change_rates" => %{"x" => 99}
+                 }
+               },
+               socket,
+               sampled_at + 100
+             )
+
+    assert reply.accepted, inspect(reply)
+    refute Map.get(reply, :pending, false)
+
+    assert socket.private.lush_view.actors.pilot.active_course.id ==
+             "#{socket.private.lush_view.controls.motion.course_id_prefix}-1"
+
+    assert socket.private.lush_view.actors.pilot.active_course.origin == %{x: 2.0}
+    assert socket.private.lush_view.actors.pilot.attributes.x.value == 2.0
+  end
+
+  test "furthest-progress rejects a cursor whose remaining time exceeds its step" do
+    socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
+
+    moving_course = %{
+      id: "shared-cycle",
+      repeat: true,
+      steps: [LushView.action(:x, rate: 10, milliseconds: 1_000)]
+    }
+
+    socket =
+      LushView.lush(socket,
+        actors: [
+          pilot: [
+            attributes: %{x: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}},
+            initial_course: moving_course,
+            reconciliation: %{policy: :furthest_progress}
+          ]
+        ],
+        controls: [
+          motion: [
+            type: :trigger,
+            courses: [
+              {:pilot,
+               %{
+                 id: "hold",
+                 repeat: false,
+                 steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+               }}
+            ]
+          ]
+        ]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:halt, reply, unchanged} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{
+                 "control" => "motion",
+                 "input_index" => 1,
+                 "preceding_course" => %{
+                   "id" => "shared-cycle",
+                   "progress" => %{"cycle" => 0, "step_index" => 0, "remaining_ms" => 1_001}
+                 }
+               },
+               socket,
+               sampled_at
+             )
+
+    refute reply.accepted
+    assert reply.reason == :invalid_course_progress
+    assert unchanged.private.lush_view.actors.pilot.active_course.id == "shared-cycle"
+  end
+
+  test "furthest-progress rejects a malformed future-step cursor without rewinding server state" do
+    socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
+
+    moving_course = %{
+      id: "two-steps",
+      repeat: true,
+      steps: [
+        LushView.action(:x, add: 1, milliseconds: 1_000),
+        LushView.action(:x, add: 1, milliseconds: 500)
+      ]
+    }
+
+    hold_course = %{
+      id: "hold",
+      repeat: false,
+      steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+    }
+
+    socket =
+      LushView.lush(socket,
+        actors: [
+          pilot: [
+            attributes: %{x: %{value: 0, change_rate_base: 1, boundaries: {0, 100}}},
+            initial_course: moving_course,
+            reconciliation: %{policy: :furthest_progress}
+          ]
+        ],
+        controls: [motion: [type: :trigger, courses: [{:pilot, hold_course}]]]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:halt, reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{
+                 "control" => "motion",
+                 "input_index" => 1,
+                 "preceding_course" => %{
+                   "id" => "two-steps",
+                   "progress" => %{"cycle" => 0, "step_index" => 1, "remaining_ms" => 1_000}
+                 }
+               },
+               socket,
+               sampled_at
+             )
+
+    assert reply.pending
+    socket = ActorRuntime.advance(socket, sampled_at)
+
+    actor = socket.private.lush_view.actors.pilot
+
+    assert actor.active_course.id ==
+             "#{socket.private.lush_view.controls.motion.course_id_prefix}-1"
+
+    assert actor.active_course.origin == %{x: 1}
+    assert actor.attributes.x.value == 1
+
+    snapshot =
+      Phoenix.LiveView.Utils.get_push_events(socket)
+      |> List.last()
+      |> Enum.at(1)
+
+    assert snapshot.furthest_progress_winner == "server"
+    assert snapshot.furthest_progress_rejected == "invalid_course_progress"
+  end
+
+  test "furthest-progress catches up repeating courses over ticks without trusting endpoint values" do
+    socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
+
+    moving_course = %{
+      id: "accumulating-repeat",
+      repeat: true,
+      steps: [LushView.action(:x, add: 1, milliseconds: 1_000)]
+    }
+
+    hold_course = %{
+      id: "hold",
+      repeat: false,
+      steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+    }
+
+    socket =
+      LushView.lush(socket,
+        actors: [
+          pilot: [
+            attributes: %{x: %{value: 0, change_rate_base: 1, boundaries: {0, 100}}},
+            initial_course: moving_course,
+            reconciliation: %{policy: :furthest_progress}
+          ]
+        ],
+        controls: [motion: [type: :trigger, courses: [{:pilot, hold_course}]]]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:halt, reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{
+                 "control" => "motion",
+                 "input_index" => 1,
+                 "preceding_course" => %{
+                   "id" => "accumulating-repeat",
+                   "progress" => %{"cycle" => 2, "step_index" => 0, "remaining_ms" => 500},
+                   "values" => %{"x" => 90}
+                 }
+               },
+               socket,
+               sampled_at
+             )
+
+    assert reply.accepted
+    assert reply.pending
+    assert socket.private.lush_view.actors.pilot.active_course.id == "accumulating-repeat"
+    assert socket.private.lush_view.actors.pilot.attributes.x.value == 0
+
+    socket =
+      Enum.reduce(1..3, socket, fn _, socket -> ActorRuntime.advance(socket, sampled_at) end)
+
+    actor = socket.private.lush_view.actors.pilot
+
+    assert actor.active_course.id ==
+             "#{socket.private.lush_view.controls.motion.course_id_prefix}-1"
+
+    assert actor.active_course.origin.x == 2.5
+    assert actor.attributes.x.value == 2.5
+  end
+
+  test "a newer trigger supersedes an in-progress furthest-progress catch-up" do
+    socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
+
+    moving_course = %{
+      id: "moving",
+      repeat: true,
+      steps: [LushView.action(:x, add: 1, milliseconds: 1_000)]
+    }
+
+    first_course = %{
+      id: "first",
+      repeat: false,
+      steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+    }
+
+    second_course = %{
+      id: "second",
+      repeat: false,
+      steps: [LushView.action(:x, add: 5, milliseconds: 500)]
+    }
+
+    socket =
+      LushView.lush(socket,
+        actors: [
+          pilot: [
+            attributes: %{x: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}},
+            initial_course: moving_course,
+            reconciliation: %{policy: :furthest_progress}
+          ]
+        ],
+        controls: [
+          motion: [type: :trigger, courses: [{:pilot, first_course}, {:pilot, second_course}]]
+        ]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:halt, pending_reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{
+                 "control" => "motion",
+                 "input_index" => 1,
+                 "preceding_course" => %{
+                   "id" => "moving",
+                   "progress" => %{"cycle" => 100, "step_index" => 0, "remaining_ms" => 500}
+                 }
+               },
+               socket,
+               sampled_at
+             )
+
+    assert pending_reply.pending
+
+    assert {:halt, latest_reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{"control" => "motion", "input_index" => 2},
+               socket,
+               sampled_at
+             )
+
+    assert latest_reply.accepted
+    refute Map.get(latest_reply, :pending, false)
+    actor = socket.private.lush_view.actors.pilot
+
+    assert actor.active_course.id ==
+             "#{socket.private.lush_view.controls.motion.course_id_prefix}-2"
+
+    refute actor.pending_action_course
+  end
+
+  test "a newer trigger with an unrelated checkpoint cancels catch-up and publishes server state" do
+    socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
+
+    moving_course = %{
+      id: "moving",
+      repeat: true,
+      steps: [LushView.action(:x, add: 1, milliseconds: 1_000)]
+    }
+
+    first_course = %{
+      id: "first",
+      repeat: true,
+      steps: [LushView.action(:x, add: 5, milliseconds: 500)]
+    }
+
+    second_course = %{
+      id: "second",
+      repeat: true,
+      steps: [LushView.action(:x, add: 10, milliseconds: 500)]
+    }
+
+    socket =
+      LushView.lush(socket,
+        actors: [
+          pilot: [
+            attributes: %{x: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}},
+            initial_course: moving_course,
+            reconciliation: %{policy: :furthest_progress}
+          ]
+        ],
+        controls: [
+          motion: [type: :trigger, courses: [{:pilot, first_course}, {:pilot, second_course}]]
+        ]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:halt, first_reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{
+                 "control" => "motion",
+                 "input_index" => 1,
+                 "preceding_course" => %{
+                   "id" => "moving",
+                   "progress" => %{"cycle" => 1, "step_index" => 0, "remaining_ms" => 500}
+                 }
+               },
+               socket,
+               sampled_at
+             )
+
+    assert first_reply.pending
+
+    assert {:halt, second_reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{
+                 "control" => "motion",
+                 "input_index" => 2,
+                 "preceding_course" => %{
+                   "id" => "unrelated-course",
+                   "progress" => %{"cycle" => 99, "step_index" => 0, "remaining_ms" => 0}
+                 }
+               },
+               socket,
+               sampled_at
+             )
+
+    assert second_reply.accepted
+    refute Map.get(second_reply, :pending, false)
+
+    actor = socket.private.lush_view.actors.pilot
+
+    assert actor.active_course.id ==
+             "#{socket.private.lush_view.controls.motion.course_id_prefix}-2"
+
+    assert actor.active_course.origin.x == 0
+    assert actor.attributes.x.value == 0
+    refute actor.pending_action_course
+
+    snapshot =
+      Phoenix.LiveView.Utils.get_push_events(socket)
+      |> List.last()
+      |> Enum.at(1)
+
+    assert snapshot.furthest_progress_winner == "server"
+  end
+
+  test "a newer valid checkpoint queues while the prior course catches up" do
+    socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
+
+    moving_course = %{
+      id: "moving",
+      repeat: true,
+      steps: [LushView.action(:x, add: 1, milliseconds: 1_000)]
+    }
+
+    first_course = %{
+      id: "first",
+      repeat: true,
+      steps: [LushView.action(:x, add: 5, milliseconds: 500)]
+    }
+
+    second_course = %{
+      id: "second",
+      repeat: true,
+      steps: [LushView.action(:x, add: 10, milliseconds: 500)]
+    }
+
+    socket =
+      LushView.lush(socket,
+        actors: [
+          pilot: [
+            attributes: %{x: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}},
+            initial_course: moving_course,
+            reconciliation: %{policy: :furthest_progress}
+          ]
+        ],
+        controls: [
+          motion: [type: :trigger, courses: [{:pilot, first_course}, {:pilot, second_course}]]
+        ]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+    assert {:halt, first_reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{
+                 "control" => "motion",
+                 "input_index" => 1,
+                 "preceding_course" => %{
+                   "id" => "moving",
+                   "progress" => %{"cycle" => 1, "step_index" => 0, "remaining_ms" => 500}
+                 }
+               },
+               socket,
+               sampled_at
+             )
+
+    assert first_reply.pending
+
+    assert {:halt, second_reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{
+                 "control" => "motion",
+                 "input_index" => 2,
+                 "preceding_course" => %{
+                   "id" => "#{socket.private.lush_view.controls.motion.course_id_prefix}-1",
+                   "progress" => %{"cycle" => 0, "step_index" => 0, "remaining_ms" => 250}
+                 }
+               },
+               socket,
+               sampled_at
+             )
+
+    assert second_reply.pending
+
+    socket =
+      Enum.reduce(1..4, socket, fn _, socket -> ActorRuntime.advance(socket, sampled_at) end)
+
+    actor = socket.private.lush_view.actors.pilot
+
+    assert actor.active_course.id ==
+             "#{socket.private.lush_view.controls.motion.course_id_prefix}-2"
+
+    assert_in_delta actor.active_course.origin.x, 4.0, 0.0001
+    assert actor.attributes.x.value == 4.0
+    refute actor.pending_action_course
+  end
+
+  test "furthest progress orders cycle and step before remaining step time" do
+    assert ActionCourse.compare_progress(
+             %{cycle: 1, step_index: 0, remaining_ms: 900},
+             %{cycle: 0, step_index: 99, remaining_ms: 0}
+           ) == :ahead
+
+    assert ActionCourse.compare_progress(
+             %{cycle: 0, step_index: 2, remaining_ms: 900},
+             %{cycle: 0, step_index: 1, remaining_ms: 0}
+           ) == :ahead
+
+    assert ActionCourse.compare_progress(
+             %{cycle: 0, step_index: 1, remaining_ms: 799},
+             %{cycle: 0, step_index: 1, remaining_ms: 800}
+           ) == :ahead
+
+    assert ActionCourse.compare_progress(
+             %{"cycle" => 0, "step_index" => 1, "remaining_ms" => 800},
+             %{cycle: 0, step_index: 1, remaining_ms: 800}
+           ) == :same
+
+    assert ActionCourse.compare_progress(
+             %{cycle: 0, step_index: 1, remaining_ms: -1},
+             %{cycle: 0, step_index: 1, remaining_ms: 800}
+           ) == :incomparable
+  end
+
+  test "furthest-progress accepts valid behind checkpoints and rejects malformed cursors" do
+    moving_course = %{
+      id: "shared-cycle",
+      repeat: true,
+      steps: [LushView.action(:x, rate: 10, milliseconds: 1_000)]
+    }
+
+    stop_course = %{
+      id: "hold",
+      repeat: false,
+      steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+    }
+
+    checkpoints = [
+      {%{
+         "id" => "shared-cycle",
+         "progress" => %{"cycle" => 0, "step_index" => 0, "remaining_ms" => 950}
+       }, true},
+      {%{
+         "id" => "stale-course",
+         "progress" => %{"cycle" => 3, "step_index" => 0, "remaining_ms" => 0}
+       }, false},
+      {%{
+         "id" => "shared-cycle",
+         "progress" => %{"cycle" => 3, "step_index" => 0, "remaining_ms" => -1}
+       }, false},
+      {%{
+         "id" => "shared-cycle",
+         "progress" => %{"cycle" => 0, "step_index" => 9, "remaining_ms" => 0}
+       }, false},
+      {%{
+         "id" => "shared-cycle",
+         "progress" => %{
+           "cycle" => 9_007_199_254_740_992,
+           "step_index" => 0,
+           "remaining_ms" => 0
+         }
+       }, false}
+    ]
+
+    for {preceding_course, accepted?} <- checkpoints do
+      socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
+
+      socket =
+        LushView.lush(socket,
+          actors: [
+            pilot: [
+              attributes: %{x: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}},
+              initial_course: moving_course,
+              reconciliation: %{policy: :furthest_progress}
+            ]
+          ],
+          controls: [motion: [type: :trigger, courses: [{:pilot, stop_course}]]]
+        )
+
+      sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+
+      assert {:halt, reply, socket} =
+               ActorRuntime.handle_event_at(
+                 "lush:control_trigger",
+                 %{
+                   "control" => "motion",
+                   "input_index" => 1,
+                   "preceding_course" => preceding_course
+                 },
+                 socket,
+                 sampled_at + 100
+               )
+
+      assert reply.accepted == accepted?
+
+      if accepted? do
+        assert socket.private.lush_view.actors.pilot.active_course.origin == %{x: 1.0}
+        assert socket.private.lush_view.actors.pilot.attributes.x.value == 1.0
+      else
+        assert reply.reason == :invalid_course_progress
+        assert socket.private.lush_view.actors.pilot.active_course.id == "shared-cycle"
+      end
+    end
+  end
+
+  test "furthest-progress marks a server-selected endpoint for browser adoption" do
+    socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
+
+    moving_course = %{
+      id: "moving",
+      repeat: true,
+      steps: [LushView.action(:x, rate: 10, milliseconds: 1_000)]
+    }
+
+    hold_course = %{
+      id: "hold",
+      repeat: false,
+      steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+    }
+
+    socket =
+      LushView.lush(socket,
+        actors: [
+          pilot: [
+            attributes: %{x: %{value: 0, change_rate_base: 10, boundaries: {0, 100}}},
+            initial_course: moving_course,
+            reconciliation: %{policy: :furthest_progress}
+          ]
+        ],
+        controls: [motion: [type: :trigger, courses: [{:pilot, hold_course}]]]
+      )
+
+    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    _initial_pushes = Phoenix.LiveView.Utils.get_push_events(socket)
+
+    assert {:halt, reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{
+                 "control" => "motion",
+                 "input_index" => 1,
+                 "preceding_course" => %{
+                   "id" => "moving",
+                   "progress" => %{"cycle" => 0, "step_index" => 0, "remaining_ms" => 950},
+                   "values" => %{"x" => 0.5},
+                   "change_rates" => %{"x" => 10}
+                 }
+               },
+               socket,
+               sampled_at + 100
+             )
+
+    assert reply.accepted
+
+    snapshot =
+      socket
+      |> Phoenix.LiveView.Utils.get_push_events()
+      |> List.last()
+      |> Enum.at(1)
+
+    assert snapshot.furthest_progress_winner == "server"
+
+    assert snapshot.course["id"] ==
+             "#{socket.private.lush_view.controls.motion.course_id_prefix}-1"
+  end
+
+  test "course progress uses the resolved step completion time" do
+    course = %{
+      steps: [%{completion: :any}],
+      progress: %{
+        cycle: 2,
+        step_index: 0,
+        step_elapsed_ms: 100,
+        resolved_actions: [
+          %{group: :first, duration_ms: 1_000},
+          %{group: :second, duration_ms: 500}
+        ]
+      }
+    }
+
+    assert ActionCourse.progress(course) == %{
+             cycle: 2,
+             step_index: 0,
+             remaining_ms: 400
+           }
+  end
+
+  test "client course progress must be representable and in the configured course range" do
+    repeating_course = %{repeat: true, steps: [%{}]}
+    finite_course = %{repeat: false, steps: [%{}]}
+
+    assert ActionCourse.valid_progress?(repeating_course, %{
+             cycle: 4,
+             step_index: 0,
+             remaining_ms: 10
+           })
+
+    refute ActionCourse.valid_progress?(repeating_course, %{
+             cycle: 0,
+             step_index: 1,
+             remaining_ms: 10
+           })
+
+    refute ActionCourse.valid_progress?(finite_course, %{
+             cycle: 1,
+             step_index: 0,
+             remaining_ms: 10
+           })
+
+    refute ActionCourse.valid_progress?(repeating_course, %{
+             cycle: 9_007_199_254_740_992,
+             step_index: 0,
+             remaining_ms: 10
+           })
+  end
+
   test "mousemove target control starts a bounded target course at configured attribute rates" do
     socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
 

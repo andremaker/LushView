@@ -582,6 +582,68 @@ assert.equal(root.listeners.size, 0)
   const originalWindow = globalThis.window
   const windowRef = {}
   globalThis.window = windowRef
+  const trigger = element("stop", {"lush-click": "motion"})
+  const root = rootWith(trigger, element("scene"))
+  const eventHandlers = new Map()
+  const pushed = []
+  let now = 1_000
+  const clock = mock.method(performance, "now", () => now)
+  const hook = {
+    el: root,
+    handleEvent(name, callback) { eventHandlers.set(name, callback); return name },
+    removeHandleEvent(name) { eventHandlers.delete(name) },
+    pushEvent(name, payload, callback) {
+      pushed.push({name, payload})
+      callback?.({accepted: true, control: payload.control, input_index: payload.input_index})
+    },
+  }
+  const lifecycle = createLushActionsHook({})
+
+  try {
+    lifecycle.mounted.call(hook)
+    eventHandlers.get("lush:actor_snapshot")({
+      actor: "pilot", sampled_at_ms: 1_000, values: {x: 0}, change_rates: {x: 10},
+      change_rate_bases: {x: 10}, boundaries: {x: [0, 100]}, vectors: {position: ["x"]},
+      reconciliation: {policy: "furthest_progress"},
+      controls: {motion: {
+        type: "trigger", enabled: true, inputs: [], input_index: 0,
+        course_id_prefix: "motion-run",
+        courses: [{actor: "pilot", definition: {repeat: false, steps: [
+          {actions: [{attribute: "x", factors: {add: 0, milliseconds: 1}, options: {}}], completion: "all"},
+        ]}}],
+      }},
+      course: {
+        id: "cycle-run", started_at: 1_000, origin: {x: 0}, repeat: true,
+        steps: [{actions: [{attribute: "x", factors: {rate: 10, milliseconds: 1_000}, options: {}}], completion: "all"}],
+      },
+    })
+
+    now = 1_200
+    root.click({
+      button: 0, target: trigger, defaultPrevented: false,
+      preventDefault() {}, stopPropagation() {}, composedPath() { return [trigger, root] },
+    })
+
+    assert.deepEqual(pushed.find(event => event.name === "lush:control_trigger").payload, {
+      control: "motion",
+      input_index: 1,
+      preceding_course: {
+        id: "cycle-run",
+        progress: {cycle: 0, step_index: 0, remaining_ms: 800},
+      },
+    }, "furthest-progress trigger sends only a course id and progress request")
+  } finally {
+    lifecycle.destroyed.call(hook)
+    clock.mock.restore()
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  }
+}
+
+{
+  const originalWindow = globalThis.window
+  const windowRef = {}
+  globalThis.window = windowRef
   const scene = element("scene", {"lush-mousemove": "aim"})
   scene.rect = {left: 10, top: 20, width: 400, height: 200}
   scene.viewBox = {baseVal: {x: 0, y: 0, width: 200, height: 100}}

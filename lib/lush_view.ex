@@ -133,8 +133,7 @@ defmodule LushView do
     normalized_mapping =
       Enum.map(mapping, fn {actor_attribute, dom_attribute} ->
         actor_attribute = normalize_actor_attribute!(actor_attribute, actor_attributes)
-        dom_attribute = normalize_dom_attribute!(dom_attribute)
-        {actor_attribute, dom_attribute}
+        {actor_attribute, normalize_binding!(dom_attribute)}
       end)
 
     actor_attribute_names = Enum.map(normalized_mapping, &elem(&1, 0))
@@ -152,7 +151,9 @@ defmodule LushView do
       raise ArgumentError, "actor binding mapping must include at least one attribute"
     end
 
-    if length(Map.values(bindings)) != MapSet.size(MapSet.new(Map.values(bindings))) do
+    binding_targets = Map.values(bindings) |> Enum.map(&binding_target/1)
+
+    if length(binding_targets) != MapSet.size(MapSet.new(binding_targets)) do
       raise ArgumentError, "actor binding DOM attributes must be unique"
     end
 
@@ -203,6 +204,21 @@ defmodule LushView do
         ArgumentError,
         "DOM attribute name must be a nonempty atom or string, got #{inspect(attribute)}"
       )
+
+  defp normalize_binding!(%{component: component, axis: axis})
+       when component in ["position", "rotation", "scale"] and axis in [:x, :y, :z],
+       do: %{component: component, axis: Atom.to_string(axis)}
+
+  defp normalize_binding!(%{"component" => component, "axis" => axis})
+       when component in ["position", "rotation", "scale"] and axis in ["x", "y", "z"],
+       do: %{component: component, axis: axis}
+
+  defp normalize_binding!(attribute), do: normalize_dom_attribute!(attribute)
+
+  defp binding_target(%{"component" => component, "axis" => axis}),
+    do: {:component, component, axis}
+
+  defp binding_target(attribute), do: {:attribute, attribute}
 
   defp controls_for_actor(controls, actor_name) do
     Enum.filter(controls, fn {_name, control} ->

@@ -149,15 +149,42 @@ defmodule LushView.ActorRuntime do
          courses when is_list(courses) and courses != [] <- Map.get(control, :courses),
          {actor_name, definition} <- Enum.at(courses, rem(index - 1, length(courses))) do
       definition = Map.put(definition, :id, "#{control.course_id_prefix}-#{index}")
-      next_socket = put_control_input_index(socket, control_name, control, index)
 
-      case set_action_course(next_socket, actor_name, definition, now_ms) do
-        {:ok, next_socket} ->
-          actor_state = get_in(runtime(next_socket), [@actors_key, actor_name])
-          control_reply(next_socket, actor_name, control_name, index, actor_state, now_ms)
+      if furthest_progress?(get_in(runtime(socket), [@actors_key, actor_name, :reconciliation])) do
+        case prepare_furthest_course(socket, actor_name, definition, params, now_ms) do
+          {:pending, next_socket, actor_state} ->
+            next_socket = put_control_input_index(next_socket, control_name, control, index)
+            next_socket = schedule_actor_tick(next_socket)
+            control_reply(next_socket, actor_name, control_name, index, actor_state, now_ms, true)
 
-        {:error, reason, _next_socket} ->
-          rejected_control(socket, :invalid_action_course, reason)
+          {:start, next_socket} ->
+            next_socket = put_control_input_index(next_socket, control_name, control, index)
+
+            start_trigger_course(
+              next_socket,
+              actor_name,
+              control_name,
+              index,
+              definition,
+              now_ms,
+              true
+            )
+
+          {:error, reason, next_socket} ->
+            rejected_control(next_socket, reason)
+        end
+      else
+        next_socket = put_control_input_index(socket, control_name, control, index)
+
+        start_trigger_course(
+          next_socket,
+          actor_name,
+          control_name,
+          index,
+          definition,
+          now_ms,
+          false
+        )
       end
     else
       nil -> rejected_control(socket, :unknown_control)
@@ -168,6 +195,182 @@ defmodule LushView.ActorRuntime do
   rescue
     error in [ArgumentError, ArithmeticError, KeyError, FunctionClauseError] ->
       rejected_control(socket, :invalid_control_trigger, Exception.message(error))
+  end
+
+  defp start_trigger_course(
+         socket,
+         actor_name,
+         control_name,
+         index,
+         definition,
+         now_ms,
+         furthest?
+       ) do
+    socket =
+      if furthest?,
+        do: put_furthest_progress_decision(socket, actor_name, definition.id, :server),
+        else: socket
+
+    case set_action_course(socket, actor_name, definition, now_ms) do
+      {:ok, socket} ->
+        actor_state = get_in(runtime(socket), [@actors_key, actor_name])
+        control_reply(socket, actor_name, control_name, index, actor_state, now_ms)
+
+      {:error, reason, _socket} ->
+        rejected_control(socket, :invalid_action_course, reason)
+    end
+  end
+
+  defp prepare_furthest_course(socket, actor_name, definition, params, now_ms) do
+    actor_state = get_in(runtime(socket), [@actors_key, actor_name])
+
+    case Map.get(actor_state, :pending_action_course) do
+      %{definition: pending_definition} = pending ->
+        preceding = param(params, :preceding_course)
+
+        cond do
+          is_nil(preceding) ->
+            actor_state = %{actor_state | pending_action_course: nil}
+            {:start, update_actor_state(socket, actor_name, actor_state)}
+
+          param(preceding, :id) == pending_definition.id ->
+            with {:ok, queued} <-
+                   queued_furthest_transition(actor_state, pending, preceding, definition) do
+              pending_queue = Map.get(pending, :queue, :queue.new())
+              pending = %{pending | queue: :queue.in(queued, pending_queue)}
+              actor_state = %{actor_state | pending_action_course: pending}
+              {:pending, update_actor_state(socket, actor_name, actor_state), actor_state}
+            else
+              {:error, _} ->
+                actor_state = %{actor_state | pending_action_course: nil}
+                {:start, update_actor_state(socket, actor_name, actor_state)}
+            end
+
+          true ->
+            actor_state = %{actor_state | pending_action_course: nil}
+            {:start, update_actor_state(socket, actor_name, actor_state)}
+        end
+
+      nil ->
+        socket = advance_actor(socket, actor_name, now_ms)
+        actor_state = get_in(runtime(socket), [@actors_key, actor_name])
+        preceding = param(params, :preceding_course)
+
+        case {preceding, actor_state.active_course} do
+          {nil, _course} ->
+            {:start, socket}
+
+          {%{} = preceding, %{id: course_id} = course} ->
+            client_course_id = param(preceding, :id)
+            requested_progress = param(preceding, :progress)
+            server_progress = ActionCourse.progress(course)
+
+            cond do
+              client_course_id != course_id ->
+                {:error, :invalid_course_progress, socket}
+
+              not ActionCourse.valid_progress?(course, requested_progress) ->
+                {:error, :invalid_course_progress, socket}
+
+              not valid_requested_remaining?(course, requested_progress) ->
+                {:error, :invalid_course_progress, socket}
+
+              ActionCourse.compare_progress(requested_progress, server_progress) == :incomparable ->
+                {:error, :invalid_course_progress, socket}
+
+              ActionCourse.compare_progress(requested_progress, server_progress) != :ahead ->
+                {:start, socket}
+
+              same_course_step?(requested_progress, server_progress) ->
+                case advance_course_to_requested_progress(actor_state, requested_progress, now_ms) do
+                  {:ok, actor_state} ->
+                    {:start, update_actor_state(socket, actor_name, actor_state)}
+
+                  {:error, _reason} ->
+                    {:error, :invalid_course_progress, socket}
+                end
+
+              true ->
+                pending = %{
+                  definition: definition,
+                  progress: normalize_requested_progress!(requested_progress),
+                  created_at: now_ms,
+                  queue: :queue.new()
+                }
+
+                actor_state = %{actor_state | pending_action_course: pending}
+                socket = update_actor_state(socket, actor_name, actor_state)
+                {:pending, socket, actor_state}
+            end
+
+          {_preceding, _no_active_course} ->
+            {:error, :invalid_course_progress, socket}
+        end
+    end
+  end
+
+  defp valid_requested_remaining?(course, requested_progress) do
+    requested = normalize_requested_progress!(requested_progress)
+    current = ActionCourse.progress(course)
+
+    if (current && requested.cycle == current.cycle) and
+         requested.step_index == current.step_index do
+      current_step_elapsed = get_in(course, [:progress, :step_elapsed_ms]) || 0
+      requested.remaining_ms <= current.remaining_ms + current_step_elapsed
+    else
+      true
+    end
+  end
+
+  defp same_course_step?(first, second) do
+    first = normalize_requested_progress!(first)
+    second = normalize_requested_progress!(second)
+    first.cycle == second.cycle and first.step_index == second.step_index
+  end
+
+  defp normalize_requested_progress!(progress) do
+    %{
+      cycle: param(progress, :cycle),
+      step_index: param(progress, :step_index),
+      remaining_ms: param(progress, :remaining_ms)
+    }
+  end
+
+  defp advance_course_to_requested_progress(actor_state, requested_progress, now_ms) do
+    course = actor_state.active_course
+    values = Map.new(actor_state.attributes, fn {name, state} -> {name, state.value} end)
+    current = ActionCourse.progress(course)
+    requested = normalize_requested_progress!(requested_progress)
+    delta_ms = current.remaining_ms - requested.remaining_ms
+
+    if delta_ms < 0 do
+      {:error, :invalid_course_progress}
+    else
+      sample = advance_action_course_safely(course, values, course.progress.sampled_at + delta_ms)
+
+      if Map.get(sample, :invalid_reason) do
+        {:error, :invalid_course_progress}
+      else
+        {:ok, put_course_sample(actor_state, sample, now_ms)}
+      end
+    end
+  end
+
+  defp put_course_sample(actor_state, sample, sampled_at) do
+    attributes =
+      Map.new(actor_state.attributes, fn {name, state} ->
+        value = Map.fetch!(sample.values, name)
+        rate = Map.fetch!(sample.change_rates, name)
+        {value, rate} = clamp_and_constrain(value, rate, state.boundaries)
+        {name, %{state | value: value, change_rate: rate, sampled_at: sampled_at}}
+      end)
+
+    %{
+      actor_state
+      | attributes: attributes,
+        active_course: sample.course,
+        active_course_completed?: sample.completed?
+    }
   end
 
   defp pointer_control(params, socket, now_ms) do
@@ -317,15 +520,25 @@ defmodule LushView.ActorRuntime do
     update_runtime(socket, %{controls: controls})
   end
 
-  defp control_reply(socket, actor_name, control_name, index, actor_state, now_ms) do
-    {:halt,
-     %{
-       accepted: true,
-       control: Atom.to_string(control_name),
-       input_index: index,
-       actor: Atom.to_string(actor_name),
-       sample: actor_sample(actor_state, now_ms, runtime(socket))
-     }, socket}
+  defp control_reply(
+         socket,
+         actor_name,
+         control_name,
+         index,
+         actor_state,
+         now_ms,
+         pending? \\ false
+       ) do
+    reply = %{
+      accepted: true,
+      control: Atom.to_string(control_name),
+      input_index: index,
+      actor: Atom.to_string(actor_name),
+      sample: actor_sample(actor_state, now_ms, runtime(socket))
+    }
+
+    reply = if pending?, do: Map.put(reply, :pending, true), else: reply
+    {:halt, reply, socket}
   end
 
   defp pointer_coordinates(params, :target),
@@ -443,7 +656,9 @@ defmodule LushView.ActorRuntime do
            last_client_sampled_at: nil,
            reconciliation: Map.get(actor_config, :reconciliation),
            active_course: active_course,
-           active_course_completed?: course_completed?
+           active_course_completed?: course_completed?,
+           pending_action_course: nil,
+           furthest_progress_decision: nil
          }}
       end)
 
@@ -751,7 +966,8 @@ defmodule LushView.ActorRuntime do
             actor_state = %{
               projected_actor
               | active_course: course,
-                active_course_completed?: false
+                active_course_completed?: false,
+                pending_action_course: nil
             }
 
             socket = update_actor_state(socket, actor_name, actor_state)
@@ -782,9 +998,14 @@ defmodule LushView.ActorRuntime do
 
     socket = update_runtime(socket, %{@actors_key => actors})
 
+    visible_actors =
+      Map.filter(actors, fn {_actor_name, actor_state} ->
+        is_nil(Map.get(actor_state, :pending_action_course))
+      end)
+
     if publish?,
-      do: publish_actor_snapshots(socket, actors, now_ms),
-      else: update_actor_assign(socket, actors, now_ms)
+      do: publish_actor_snapshots(socket, visible_actors, now_ms),
+      else: update_actor_assign(socket, visible_actors, now_ms)
   end
 
   defp advance_actor(socket, actor_name, now_ms) do
@@ -887,6 +1108,16 @@ defmodule LushView.ActorRuntime do
     do: raise(ArgumentError, "actor values, change rates and boundaries must be maps")
 
   defp advance_actor_attributes(actor_state, now_ms) do
+    case Map.get(actor_state, :pending_action_course) do
+      nil ->
+        advance_actor_attributes_without_pending(actor_state, now_ms)
+
+      pending ->
+        advance_pending_action_course(actor_state, pending, now_ms)
+    end
+  end
+
+  defp advance_actor_attributes_without_pending(actor_state, now_ms) do
     case Map.get(actor_state, :active_course) do
       nil ->
         advance_continuous_attributes(actor_state, now_ms)
@@ -908,6 +1139,187 @@ defmodule LushView.ActorRuntime do
     end
   end
 
+  defp advance_pending_action_course(actor_state, pending, now_ms) do
+    course = actor_state.active_course
+
+    preceding_course_id = Map.get(pending, :preceding_course_id)
+
+    if preceding_course_id && preceding_course_id != course.id do
+      complete_pending_action_course(actor_state, pending, now_ms, :invalid_course_progress)
+    else
+      advance_pending_course(actor_state, pending, now_ms, course)
+    end
+  end
+
+  defp advance_pending_course(actor_state, pending, now_ms, course) do
+    case ActionCourse.progress(course) do
+      nil ->
+        complete_pending_action_course(actor_state, pending, now_ms)
+
+      server_progress ->
+        case ActionCourse.compare_progress(pending.progress, server_progress) do
+          :ahead ->
+            case advance_one_progress_segment(actor_state, pending, server_progress) do
+              {:ok, actor_state} ->
+                next_progress = ActionCourse.progress(actor_state.active_course)
+
+                if is_nil(next_progress) or
+                     ActionCourse.compare_progress(pending.progress, next_progress) != :ahead do
+                  rejection =
+                    if (next_progress && same_course_step?(pending.progress, next_progress)) and
+                         not valid_requested_remaining?(
+                           actor_state.active_course,
+                           pending.progress
+                         ),
+                       do: :invalid_course_progress
+
+                  complete_pending_action_course(actor_state, pending, now_ms, rejection)
+                else
+                  {actor_state,
+                   Map.new(actor_state.attributes, fn {name, state} -> {name, state.value} end)}
+                end
+
+              {:error, _reason} ->
+                complete_pending_action_course(
+                  actor_state,
+                  pending,
+                  now_ms,
+                  :invalid_course_progress
+                )
+            end
+
+          _server_at_or_beyond_request ->
+            rejection =
+              if same_course_step?(pending.progress, server_progress) and
+                   not valid_requested_remaining?(course, pending.progress),
+                 do: :invalid_course_progress
+
+            complete_pending_action_course(actor_state, pending, now_ms, rejection)
+        end
+    end
+  end
+
+  defp advance_one_progress_segment(actor_state, pending, server_progress) do
+    course = actor_state.active_course
+    values = Map.new(actor_state.attributes, fn {name, state} -> {name, state.value} end)
+    requested = pending.progress
+
+    same_step? =
+      requested.cycle == server_progress.cycle and
+        requested.step_index == server_progress.step_index
+
+    delta_ms =
+      if same_step?,
+        do: server_progress.remaining_ms - requested.remaining_ms,
+        else: server_progress.remaining_ms
+
+    if delta_ms < 0 do
+      {:error, :invalid_course_progress}
+    else
+      sample = advance_action_course_safely(course, values, course.progress.sampled_at + delta_ms)
+
+      if Map.get(sample, :invalid_reason) do
+        {:error, :invalid_course_progress}
+      else
+        current_step = ActionCourse.progress(sample.course)
+
+        if ((same_step? and current_step) &&
+              current_step.cycle == requested.cycle) and
+             current_step.step_index == requested.step_index and
+             current_step.remaining_ms != requested.remaining_ms do
+          {:error, :invalid_course_progress}
+        else
+          {:ok, put_course_sample(actor_state, sample, course.progress.sampled_at + delta_ms)}
+        end
+      end
+    end
+  end
+
+  defp queued_furthest_transition(actor_state, pending, preceding, next_definition) do
+    requested_progress = param(preceding, :progress)
+
+    pending_course =
+      ActionCourse.validate_course!(
+        pending.definition,
+        actor_course_attributes(actor_state),
+        actor_state.vectors
+      )
+
+    if ActionCourse.valid_progress?(pending_course, requested_progress) do
+      {:ok,
+       %{
+         preceding_course_id: pending_course.id,
+         progress: normalize_requested_progress!(requested_progress),
+         definition: next_definition
+       }}
+    else
+      {:error, :invalid_course_progress}
+    end
+  rescue
+    error in [ArgumentError, ArithmeticError, KeyError, FunctionClauseError] ->
+      {:error, error}
+  end
+
+  defp actor_course_attributes(actor_state) do
+    Map.new(actor_state.attributes, fn {name, state} ->
+      {name,
+       %{
+         value: state.value,
+         change_rate_base: state.change_rate_base,
+         boundaries: state.boundaries
+       }}
+    end)
+  end
+
+  defp complete_pending_action_course(actor_state, pending, now_ms, rejection \\ nil) do
+    actor_state = %{actor_state | pending_action_course: nil}
+    attributes = actor_state.attributes
+    origin = Map.new(attributes, fn {name, state} -> {name, state.value} end)
+
+    course_attributes =
+      Map.new(attributes, fn {name, state} ->
+        {name, %{state | value: Map.fetch!(origin, name)}}
+      end)
+
+    case ActionCourse.start_course(
+           pending.definition,
+           course_attributes,
+           now_ms,
+           actor_state.vectors
+         ) do
+      {:ok, course} ->
+        sample = advance_action_course_safely(course, origin, now_ms)
+
+        actor_state =
+          actor_state
+          |> put_course_sample(sample, now_ms)
+          |> Map.put(:active_course_completed?, sample.completed?)
+
+        case :queue.out(Map.get(pending, :queue, :queue.new())) do
+          {{:value, next}, rest} ->
+            next_pending = %{
+              preceding_course_id: course.id,
+              progress: next.progress,
+              definition: next.definition,
+              queue: rest,
+              created_at: now_ms,
+              rejected: rejection || Map.get(pending, :rejected)
+            }
+
+            {Map.put(actor_state, :pending_action_course, next_pending), sample.values}
+
+          {:empty, _queue} ->
+            decision = %{course_id: course.id, winner: :server}
+            rejected = rejection || Map.get(pending, :rejected)
+            decision = if rejected, do: Map.put(decision, :rejected, rejected), else: decision
+            {Map.put(actor_state, :furthest_progress_decision, decision), sample.values}
+        end
+
+      {:error, _reason} ->
+        {actor_state, origin}
+    end
+  end
+
   defp advance_course_cursor(actor_state, course, now_ms) do
     current_values =
       Map.new(actor_state.attributes, fn {name, state} -> {name, state.value} end)
@@ -923,10 +1335,22 @@ defmodule LushView.ActorRuntime do
   end
 
   defp client_responsive?(reconciliation),
-    do: reconciliation_policy(reconciliation) == :client_responsive
+    do: reconciliation_policy(reconciliation) in [:client_responsive, :furthest_progress]
 
   defp client_authoritative?(reconciliation),
     do: reconciliation_policy(reconciliation) == :client_authoritative
+
+  defp furthest_progress?(reconciliation),
+    do: reconciliation_policy(reconciliation) == :furthest_progress
+
+  defp put_furthest_progress_decision(socket, actor_name, course_id, winner) do
+    actor_state = get_in(runtime(socket), [@actors_key, actor_name])
+
+    update_actor_state(socket, actor_name, %{
+      actor_state
+      | furthest_progress_decision: %{course_id: course_id, winner: winner}
+    })
+  end
 
   defp reconciliation_policy(reconciliation) when is_map(reconciliation) do
     Map.get(reconciliation, :policy, Map.get(reconciliation, "policy"))
@@ -1388,17 +1812,28 @@ defmodule LushView.ActorRuntime do
     current_assign = Map.get(socket.assigns, assign_name, %{})
     socket = project_actor_samples(socket, assign_name, current_assign, actor_states, sampled_at)
 
-    if Phoenix.LiveView.connected?(socket) do
-      Enum.reduce(actor_states, socket, fn {actor_name, actor_state}, socket ->
-        push_event(
-          socket,
-          @snapshot_event,
-          actor_snapshot(actor_name, actor_state, sampled_at, runtime)
-        )
+    socket =
+      if Phoenix.LiveView.connected?(socket) do
+        Enum.reduce(actor_states, socket, fn {actor_name, actor_state}, socket ->
+          push_event(
+            socket,
+            @snapshot_event,
+            actor_snapshot(actor_name, actor_state, sampled_at, runtime)
+          )
+        end)
+      else
+        socket
+      end
+
+    runtime = runtime(socket)
+    actors = Map.get(runtime, @actors_key, %{})
+
+    actors =
+      Enum.reduce(Map.keys(actor_states), actors, fn actor_name, actors ->
+        Map.update(actors, actor_name, nil, &Map.put(&1, :furthest_progress_decision, nil))
       end)
-    else
-      socket
-    end
+
+    update_runtime(socket, %{@actors_key => actors})
   end
 
   defp update_actor_assign(socket, actor_states, sampled_at) do
@@ -1449,6 +1884,24 @@ defmodule LushView.ActorRuntime do
       control_inputs: control_input_snapshot(runtime, actor_state),
       course: public_course(actor_state)
     }
+    |> maybe_put_furthest_progress_winner(actor_name, actor_state, runtime)
+  end
+
+  defp maybe_put_furthest_progress_winner(snapshot, actor_name, actor_state, runtime) do
+    decision =
+      Map.get(actor_state, :furthest_progress_decision) ||
+        get_in(runtime, [:furthest_progress_decisions, actor_name])
+
+    if is_map(decision) and is_map(actor_state.active_course) and
+         decision.course_id == actor_state.active_course.id do
+      snapshot = Map.put(snapshot, :furthest_progress_winner, Atom.to_string(decision.winner))
+
+      if decision[:rejected],
+        do: Map.put(snapshot, :furthest_progress_rejected, Atom.to_string(decision.rejected)),
+        else: snapshot
+    else
+      snapshot
+    end
   end
 
   defp actor_controls(controls, actor_name) do
@@ -1592,6 +2045,14 @@ defmodule LushView.ActorRuntime do
   end
 
   defp timer_actor_active?(actor_state) do
+    if Map.get(actor_state, :pending_action_course) do
+      true
+    else
+      timer_actor_active_without_pending?(actor_state)
+    end
+  end
+
+  defp timer_actor_active_without_pending?(actor_state) do
     case Map.get(actor_state, :active_course) do
       nil ->
         actor_motion_active?(actor_state)
@@ -1599,7 +2060,8 @@ defmodule LushView.ActorRuntime do
       _course ->
         if reconciliation_policy(Map.get(actor_state, :reconciliation)) in [
              :client_responsive,
-             :client_authoritative
+             :client_authoritative,
+             :furthest_progress
            ] and Map.get(actor_state, :active_course_completed?, false) do
           actor_motion_active?(actor_state)
         else
@@ -1647,7 +2109,8 @@ defmodule LushView.ActorRuntime do
 
       changed_actors =
         Map.filter(advanced_actors, fn {actor_name, actor_state} ->
-          actor_render_state_changed?(Map.fetch!(actors, actor_name), actor_state)
+          is_nil(Map.get(actor_state, :pending_action_course)) and
+            actor_render_state_changed?(Map.fetch!(actors, actor_name), actor_state)
         end)
 
       if map_size(changed_actors) == 0,

@@ -32,6 +32,17 @@ defmodule LushView.ActorComponentBindingTest do
            }
   end
 
+  test "actor bindings can target one A-Frame component axis" do
+    attrs =
+      LushView.actor_bindings(actor_assign(), %{
+        x: %{component: "position", axis: :x}
+      })
+
+    assert JSON.decode!(attrs["data-lush-bindings"]) == %{
+             "x" => %{"component" => "position", "axis" => "x"}
+           }
+  end
+
   test "a function component can bind its existing root without replacing its structure" do
     assigns = %{actor: actor_assign()}
     binding_attrs = LushView.actor_bindings(assigns.actor, %{x: "cx"})

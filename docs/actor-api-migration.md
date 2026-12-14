@@ -195,6 +195,27 @@ whether to snap. Within tolerance, the server pursues the client target at the
 applicable base rate. Pursuit applies regardless of whether either side is
 currently moving, and proceeds toward the target even when the server is ahead.
 
+Under `:furthest_progress`, the browser sends only the active server-selected
+course ID and a requested cycle, step, and remaining time. The server compares
+that cursor with its own, ordering repeat cycle first, then step index, then
+smaller remaining time. The browser never supplies endpoint values, rates, or a
+course definition. If its requested cursor is farther, the server advances its
+configured course toward that point and starts the next configured course from
+the resulting server values. Catch-up advances one course segment per actor
+tick, so a large repeat request does not run an unbounded replay in one LiveView
+event. A newer trigger that reports the locally active, still-catching-up
+course queues its cursor and configured transition in order; a trigger without
+a cursor cancels the pending catch-up and starts from current server state.
+Malformed or unrelated cursors are ignored in favor of starting the configured
+course from current server state. If a future step's claimed remaining time
+proves invalid while catching up, the server keeps the values it has computed
+so far and starts the configured course from those values; it does not rewind.
+The requested cursor is still a client claim about progress, not a trusted
+endpoint: the server validates it against the selected course and computes all
+values itself. The resulting server snapshot tells the browser to adopt the raw
+reported server position for this transition even when the normal threshold
+would preserve the local position.
+
 After a client-responsive snap, browser reports use a separate pre-snap logical
 trajectory for the duration equal to the server sample's age at the instant of
 the snap. That trajectory keeps advancing with later input and course changes;

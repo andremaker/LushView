@@ -619,6 +619,7 @@ export function createLushActionsHook({
         const startedAt = estimatedServerMinusClientMs === null ? now : now + estimatedServerMinusClientMs
         const state = actorAdapter.getState(actor, now)
         if (!state) return false
+        const precedingCourse = actorAdapter.getCourseCheckpoint?.(actor, now)
         const course = {
           ...definition,
           id: `${control.course_id_prefix}-${inputIndex}`,
@@ -635,7 +636,11 @@ export function createLushActionsHook({
         if (publicWindow) publishActorState(publicWindow, root, actor, time => actorAdapter.getState(actor, time), {
           lastInput: {control: name, inputIndex, sampledAtMs: now},
         })
-        pushControlEvent("lush:control_trigger", {control: name, input_index: inputIndex}, name, inputIndex)
+        pushControlEvent("lush:control_trigger", {
+          control: name,
+          input_index: inputIndex,
+          ...(precedingCourse ? {preceding_course: precedingCourse} : {}),
+        }, name, inputIndex)
         return true
       }
 

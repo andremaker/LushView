@@ -188,3 +188,51 @@ assert.equal(clientAuthorityOutsideThreshold.vectorActions.position.action, "sna
 assert.equal(clientAuthorityAdapter.getState("client", 1_100).values.x, 200)
 assert.equal(clientAuthorityAdapter.reportSample("client", 1_100).values.x, 200,
   "client-authoritative policy does not send a client-responsive snap recovery target")
+
+const furthestProgressAdapter = createActorAdapter()
+furthestProgressAdapter.attachActor("pilot", {
+  values: {x: 0}, changeRates: {x: 0}, boundaries: {x: [0, 100]},
+  vectors: {position: ["x"]}, sampledAtMs: 1_000,
+  reconciliation: {policy: "furthest_progress", snap_window_ms: 500},
+})
+const localHold = {
+  id: "hold-1", started_at: 1_000, origin: {x: 0}, repeat: false,
+  steps: [{actions: [{attribute: "x", factors: {add: 0, milliseconds: 1}, options: {}}], completion: "all"}],
+}
+furthestProgressAdapter.startCourse("pilot", localHold, {nowMs: 1_000, startedAtMs: 1_000})
+const serverHold = furthestProgressAdapter.receiveSnapshot({
+  actor: "pilot", sampled_at_ms: 1_100, values: {x: 20}, change_rates: {x: 0},
+  change_rate_bases: {x: 10},
+  boundaries: {x: [0, 100]}, vectors: {position: ["x"]},
+  reconciliation: {policy: "furthest_progress", snap_window_ms: 500},
+  course: {...localHold, started_at: 1_050, origin: {x: 20}},
+}, {clientNowMs: 1_100, serverMinusClientMs: 0})
+assert.equal(serverHold.accepted, true,
+  "furthest-progress accepts the server endpoint when its same-id replacement course has a different origin")
+assert.equal(furthestProgressAdapter.getState("pilot", 1_100).values.x, 20,
+  "the browser adopts the selected server endpoint instead of suppressing it by course id")
+
+const explicitServerWinnerAdapter = createActorAdapter()
+explicitServerWinnerAdapter.attachActor("pilot", {
+  values: {x: 10}, changeRates: {x: 0}, boundaries: {x: [0, 100]},
+  vectors: {position: ["x"]}, sampledAtMs: 1_000,
+  reconciliation: {policy: "furthest_progress", snap_window_ms: 1_000},
+})
+explicitServerWinnerAdapter.startCourse("pilot", {
+  ...localHold, id: "old-course", started_at: 1_000, origin: {x: 10},
+}, {nowMs: 1_000, startedAtMs: 1_000})
+const selectedServerEndpoint = explicitServerWinnerAdapter.receiveSnapshot({
+  actor: "pilot", sampled_at_ms: 1_100, values: {x: 11}, change_rates: {x: 5},
+  boundaries: {x: [0, 100]}, vectors: {position: ["x"]},
+  reconciliation: {policy: "furthest_progress", snap_window_ms: 1_000},
+  furthest_progress_winner: "server",
+  course: {
+    id: "new-course", started_at: 1_100, origin: {x: 11}, repeat: false,
+    steps: [{actions: [{attribute: "x", factors: {rate: 5, milliseconds: 1_000}, options: {}}], completion: "all"}],
+  },
+}, {clientNowMs: 1_600, serverMinusClientMs: 50, threshold: 1_000})
+assert.equal(selectedServerEndpoint.accepted, true)
+assert.equal(explicitServerWinnerAdapter.getState("pilot", 1_600).values.x, 11,
+  "an explicit server-winner correction adopts the raw reported position despite latency and threshold")
+assert.equal(explicitServerWinnerAdapter.getState("pilot", 1_600).changeRates.x, 5,
+  "the new configured course sets its own rate after raw-position correction")

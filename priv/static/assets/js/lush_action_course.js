@@ -164,6 +164,21 @@ export function advanceActionCourse(cursor, currentValues, elapsedMs) {
   }
 }
 
+/** Return the course's comparable cycle, step, and remaining-step progress. */
+export function courseProgress(cursor) {
+  if (!cursor || typeof cursor !== "object" || !cursor.definition || !cursor.progress) return null
+  const {cycle, stepIndex, stepElapsedMs, resolvedActions} = cursor.progress
+  const step = cursor.definition.steps[stepIndex]
+  if (!step || !Array.isArray(resolvedActions)) return null
+  const durationMs = stepDuration(step, resolvedActions)
+  if (!Number.isFinite(stepElapsedMs) || stepElapsedMs < 0) return null
+  return {
+    cycle,
+    step_index: stepIndex,
+    remaining_ms: Math.max(durationMs - stepElapsedMs, 0),
+  }
+}
+
 function result(cursor, progress, values, changeRates) {
   const sample = {
     values,

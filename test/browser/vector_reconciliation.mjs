@@ -125,6 +125,8 @@ assert.deepEqual(advancing.sample(1500), {
   sampledAtMs: 1500,
   courseActive: false,
   courseId: null,
+  courseOrigin: null,
+  courseProgress: null,
 },
   "runtime samples its owned named values without a renderer")
 

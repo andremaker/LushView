@@ -26,6 +26,39 @@ function bindingRoot(elements) {
 }
 
 {
+  const writes = []
+  const target = {
+    tagName: "A-ENTITY",
+    isConnected: true,
+    attrs: new Map([
+      ["data-lush-actor", "camera"],
+      ["data-lush-bindings", JSON.stringify({
+        yaw: {component: "rotation", axis: "y"},
+        radius: {component: "position", axis: "z"},
+      })],
+    ]),
+    components: {rotation: {x: 0.1, y: 0, z: 0.2}, position: {x: 1, y: 2, z: 0}},
+    getAttribute(name) { return this.components[name] ?? this.attrs.get(name) ?? null },
+    setAttribute(...args) { writes.push(args) },
+  }
+  const adapter = createActorAdapter()
+  adapter.attachActor("camera", {
+    values: {yaw: 1.25, radius: 6}, changeRates: {yaw: 0, radius: 0}, sampledAtMs: 10,
+  })
+  const renderer = createActorRenderer({
+    root: bindingRoot([target]),
+    getActorState: (actor, now) => adapter.getState(actor, now),
+  })
+
+  renderer.render("camera", 10)
+  assert.deepEqual(writes, [
+    ["rotation", "y", 1.25],
+    ["position", "z", 6],
+  ], "A-Frame component bindings update individual transform axes without replacing the component")
+  renderer.destroy()
+}
+
+{
   const first = boundElement("pilot", {x: "cx", opacity: "opacity"}, {cx: "0", opacity: "0"})
   const second = boundElement("pilot", {x: "data-x"}, {"data-x": "0"})
   const disconnected = boundElement("pilot", {x: "cx"}, {cx: "before"})

@@ -1,4 +1,4 @@
-import {advanceActionCourse, startActionCourse} from "./lush_action_course.js"
+import {advanceActionCourse, courseProgress, startActionCourse} from "./lush_action_course.js"
 
 /** Advance named scalar attributes without reading or writing a renderer. */
 export function advanceAttributes({values, changeRates = {}, boundaries = {}, elapsedMs = 0} = {}) {
@@ -91,6 +91,10 @@ export function createActorRuntime({
       sampledAtMs: localSampledAtMs,
       courseActive: actionCourseActive,
       courseId: actionCourseId,
+      courseOrigin: actionCourseCursor
+        ? Object.fromEntries(Object.entries(actionCourseCursor.definition.origin))
+        : null,
+      courseProgress: actionCourseCursor ? courseProgress(actionCourseCursor) : null,
     }
 
     return sampled
@@ -360,6 +364,8 @@ export function createActorRuntime({
     threshold,
     reconcile = true,
     recoverFromSnap = true,
+    forceCourseRefresh = false,
+    courseStartedAtIsServerTime = true,
     course,
     baseRates = {},
     boundaries = attributeBounds,
@@ -393,7 +399,8 @@ export function createActorRuntime({
     assertSameAttributes(currentValues, incomingValues, "serverSample.values")
     const incomingRates = completeRates(incomingValues, serverSample.change_rates ?? {})
     const incomingCourseId = course === undefined ? actionCourseId : courseIdentity(course)
-    const courseChanged = course !== undefined && incomingCourseId !== actionCourseId
+    const courseChanged = course !== undefined &&
+      (incomingCourseId !== actionCourseId || forceCourseRefresh)
 
     if (course !== undefined && !courseChanged && incomingCourseId !== null && serverMinusClientMs !== null) {
       catchUpCourse(courseElapsedAt(course, clientNowMs, serverMinusClientMs, serverSample.sampled_at_ms))
@@ -439,15 +446,15 @@ export function createActorRuntime({
 
     const reconciledValues = Object.fromEntries(Object.entries(reconciliationState.values).map(([attribute, value]) => {
       if (thresholdSnappedAttributes.has(attribute)) return [attribute, incomingValues[attribute]]
-      return [attribute, snappedAttributes.has(attribute) ? projectedServer.values[attribute] : value]
+      return [attribute, snappedAttributes.has(attribute) ? incomingValues[attribute] : value]
     }))
 
     let clientState
     if (courseChanged) {
-      const elapsedMs = course === null
+      const elapsedMs = course === null || !courseStartedAtIsServerTime
         ? 0
         : courseElapsedAt(course, clientNowMs, serverMinusClientMs, serverSample.sampled_at_ms)
-      installCourse(course, baseRates, boundaries, elapsedMs, true)
+      installCourse(course, baseRates, boundaries, elapsedMs, courseStartedAtIsServerTime)
       currentValues = reconciledValues
       if (snapRecovery) {
         snapRecovery.courseCursor = actionCourseCursor
@@ -595,6 +602,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       controls: controlRecord(config.controls ?? {}, actor),
       contributions: new Map(),
       courseId: null,
+      courseOrigin: null,
     }
     actors.set(actor, entry)
     return runtime
@@ -614,7 +622,12 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     }
     if (!Number.isFinite(clientNowMs)) throw new TypeError("clientNowMs must be a finite number")
     const entry = actors.get(actor)
-    if (entry?.courseId && snapshot.course?.id === entry.courseId) {
+    const sameCourseId = entry?.courseId && snapshot.course?.id === entry.courseId
+    const originChanged = sameCourseId && snapshot.course?.origin && entry.courseOrigin &&
+      !sameNumericRecord(snapshot.course.origin, entry.courseOrigin)
+    const refreshFurthestCourse = sameCourseId && originChanged &&
+      furthestProgressPolicy(snapshot.reconciliation ?? entry.reconciliation)
+    if (sameCourseId && !refreshFurthestCourse) {
       if (snapshot.controls !== undefined) entry.controls = controlRecord(snapshot.controls, actor)
       if (snapshot.control_inputs !== undefined) {
         entry.contributions = contributionRecord(snapshot.control_inputs, entry)
@@ -633,6 +646,16 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       }
     }
     const reconciliation = snapshot.reconciliation ?? entry?.reconciliation ?? null
+    const serverWonFurthestProgress = snapshot.furthest_progress_winner === "server" &&
+      furthestProgressPolicy(reconciliation) && snapshot.course?.id !== entry?.courseId
+    const receivedCourse = serverWonFurthestProgress && snapshot.course
+      ? {
+          ...snapshot.course,
+          started_at: serverMinusClientMs === null
+            ? clientNowMs
+            : clientNowMs + serverMinusClientMs,
+        }
+      : snapshot.course ?? null
     const thresholdValue = threshold ?? thresholdForActor?.(actor, snapshot) ??
       reconciliationThresholds(snapshot, reconciliation, entry?.changeRateBases)
     const usesClientReconciliation = clientReconciliationPolicy(reconciliation)
@@ -673,9 +696,11 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       clientNowMs,
       serverMinusClientMs,
       threshold: thresholdValue,
-      reconcile: usesClientReconciliation,
-      recoverFromSnap: usesClientResponsivePolicy,
-      course: snapshot.course ?? null,
+      reconcile: usesClientReconciliation && !refreshFurthestCourse && !serverWonFurthestProgress,
+      recoverFromSnap: usesClientResponsivePolicy && !refreshFurthestCourse && !serverWonFurthestProgress,
+      forceCourseRefresh: refreshFurthestCourse,
+      course: receivedCourse,
+      courseStartedAtIsServerTime: !serverWonFurthestProgress || serverMinusClientMs !== null,
       baseRates: optionalFiniteRecord(snapshot.change_rate_bases ?? activeEntry.changeRateBases, "change_rate_bases"),
       boundaries: snapshot.boundaries ?? {},
     })
@@ -684,6 +709,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     const enriched = {...result, initial}
     if (result.accepted) {
       activeEntry.courseId = snapshot.course?.id ?? null
+      activeEntry.courseOrigin = snapshot.course?.origin ?? null
       activeEntry.attributes = Object.keys(snapshot.values)
       if (snapshot.controls !== undefined) activeEntry.controls = controlRecord(snapshot.controls, actor)
       if (snapshot.vectors !== undefined) {
@@ -717,6 +743,17 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
 
   function getState(actor, nowMs = performance.now()) {
     return actors.get(actor)?.runtime.sample(nowMs) ?? null
+  }
+
+  function getCourseCheckpoint(actor, nowMs = performance.now()) {
+    const entry = actors.get(actor)
+    if (!entry || !furthestProgressPolicy(entry.reconciliation)) return null
+    const state = entry.runtime.sample(nowMs)
+    if (!state.courseId || !state.courseProgress) return null
+    return {
+      id: state.courseId,
+      progress: state.courseProgress,
+    }
   }
 
   function reportSample(actor, nowMs = performance.now()) {
@@ -758,6 +795,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       boundaries: entry.boundaries,
     })
     entry.courseId = definition.id
+    entry.courseOrigin = state.courseOrigin
     if (typeof onState === "function") onState(actor, state, {accepted: true, course: definition})
     return {accepted: true, state}
   }
@@ -767,6 +805,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     if (!entry) return {accepted: false, state: null}
     const state = entry.runtime.applyDisplacement(delta, nowMs)
     entry.courseId = null
+    entry.courseOrigin = null
     if (typeof onState === "function") onState(actor, state, {accepted: true, displacement: delta})
     return {accepted: true, state}
   }
@@ -829,6 +868,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     attachActor,
     receiveSnapshot,
     getState,
+    getCourseCheckpoint,
     reportSample,
     getControls,
     getVectors,
@@ -1090,18 +1130,36 @@ function copyServerSample(sample) {
   }
 }
 
+function furthestProgressPolicy(reconciliation) {
+  const policy = reconciliation && typeof reconciliation === "object"
+    ? reconciliation.policy
+    : reconciliation
+  return policy === "furthest_progress"
+}
+
+function sameNumericRecord(left, right) {
+  if (!left || typeof left !== "object" || Array.isArray(left) ||
+      !right || typeof right !== "object" || Array.isArray(right)) return false
+  const leftKeys = Object.keys(left).sort()
+  const rightKeys = Object.keys(right).sort()
+  return leftKeys.length === rightKeys.length &&
+    leftKeys.every((key, index) => key === rightKeys[index] &&
+      Number.isFinite(left[key]) && left[key] === right[key])
+}
+
 function clientReconciliationPolicy(reconciliation) {
   const policy = reconciliation && typeof reconciliation === "object"
     ? reconciliation.policy
     : reconciliation
-  return policy === "client_responsive" || policy === "client_authoritative"
+  return policy === "client_responsive" || policy === "client_authoritative" ||
+    policy === "furthest_progress"
 }
 
 function clientResponsivePolicy(reconciliation) {
   const policy = reconciliation && typeof reconciliation === "object"
     ? reconciliation.policy
     : reconciliation
-  return policy === "client_responsive"
+  return policy === "client_responsive" || policy === "furthest_progress"
 }
 
 function validateThresholds(threshold, vectors) {

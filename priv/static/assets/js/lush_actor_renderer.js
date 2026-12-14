@@ -42,14 +42,24 @@ export function createActorRenderer({root, getActorState} = {}) {
 
     for (const element of elements) {
       const bindings = parseBindings(element)
-      for (const [actorAttribute, domAttribute] of Object.entries(bindings)) {
+      for (const [actorAttribute, binding] of Object.entries(bindings)) {
         const value = state.values?.[actorAttribute]
-        const current = element.getAttribute(domAttribute)
-        if (!Number.isFinite(value) || current === null) continue
+        if (!Number.isFinite(value)) continue
         hasMappedBinding = true
-        const rendered = String(value)
-        if (current !== rendered) {
-          element.setAttribute(domAttribute, rendered)
+        if (typeof binding === "string") {
+          const current = element.getAttribute(binding)
+          if (current === null) continue
+          const rendered = String(value)
+          if (current !== rendered) element.setAttribute(binding, rendered)
+        } else {
+          const {component, axis} = binding || {}
+          if (typeof component !== "string" || !["x", "y", "z"].includes(axis)) continue
+          const current = element.getAttribute(component)
+          if (current === null) continue
+          const currentValue = typeof current === "object" ? current[axis] : undefined
+          if (currentValue === value) continue
+          // A-Frame's component-aware setter preserves the other transform axes.
+          element.setAttribute(component, axis, value)
         }
 
         const rate = state.changeRates?.[actorAttribute]
@@ -115,8 +125,12 @@ export function parseBindings(element) {
   try {
     const value = JSON.parse(raw)
     if (!value || typeof value !== "object" || Array.isArray(value)) return {}
-    return Object.fromEntries(Object.entries(value).filter(([actorAttribute, domAttribute]) =>
-      typeof actorAttribute === "string" && typeof domAttribute === "string" && domAttribute.length > 0,
+    return Object.fromEntries(Object.entries(value).filter(([actorAttribute, binding]) =>
+      typeof actorAttribute === "string" && (
+        (typeof binding === "string" && binding.length > 0) ||
+        (binding && typeof binding === "object" && !Array.isArray(binding) &&
+         typeof binding.component === "string" && ["x", "y", "z"].includes(binding.axis))
+      ),
     ))
   } catch (_error) {
     return {}

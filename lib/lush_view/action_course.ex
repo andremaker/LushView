@@ -186,6 +186,61 @@ defmodule LushView.ActionCourse do
     do: raise(ArgumentError, "invalid action course advancement arguments")
 
   @doc false
+  def progress(%{progress: progress, steps: steps}) when is_map(progress) and is_list(steps) do
+    step_index = Map.get(progress, :step_index)
+    resolved_actions = Map.get(progress, :resolved_actions)
+    step = if is_integer(step_index), do: Enum.at(steps, step_index)
+
+    if is_map(step) and is_list(resolved_actions) do
+      duration = step_duration(step, resolved_actions)
+      step_elapsed = Map.get(progress, :step_elapsed_ms, 0)
+
+      if finite?(step_elapsed) and step_elapsed >= 0 do
+        %{
+          cycle: Map.get(progress, :cycle, 0),
+          step_index: step_index,
+          remaining_ms: max(duration - step_elapsed, 0)
+        }
+      end
+    end
+  end
+
+  def progress(_course), do: nil
+
+  @doc false
+  def compare_progress(first, second) do
+    with {:ok, first} <- normalize_progress(first),
+         {:ok, second} <- normalize_progress(second) do
+      cond do
+        first.cycle > second.cycle -> :ahead
+        first.cycle < second.cycle -> :behind
+        first.step_index > second.step_index -> :ahead
+        first.step_index < second.step_index -> :behind
+        first.remaining_ms < second.remaining_ms -> :ahead
+        first.remaining_ms > second.remaining_ms -> :behind
+        true -> :same
+      end
+    else
+      _invalid -> :incomparable
+    end
+  end
+
+  @doc false
+  def valid_progress?(%{repeat: repeat, steps: steps}, progress)
+      when is_boolean(repeat) and is_list(steps) do
+    case normalize_progress(progress) do
+      {:ok, %{cycle: cycle, step_index: step_index}} ->
+        safe_integer?(cycle) and safe_integer?(step_index) and step_index < length(steps) and
+          (repeat or cycle == 0)
+
+      {:error, _reason} ->
+        false
+    end
+  end
+
+  def valid_progress?(_course, _progress), do: false
+
+  @doc false
   def course_to_json_map(course) do
     %{
       "id" => course.id,
@@ -391,6 +446,26 @@ defmodule LushView.ActionCourse do
 
     if step.completion == :all, do: Enum.max(durations), else: Enum.min(durations)
   end
+
+  defp normalize_progress(progress) when is_map(progress) do
+    cycle = Map.get(progress, :cycle, Map.get(progress, "cycle"))
+    step_index = Map.get(progress, :step_index, Map.get(progress, "step_index"))
+    remaining_ms = Map.get(progress, :remaining_ms, Map.get(progress, "remaining_ms"))
+
+    if safe_integer?(cycle) and cycle >= 0 and safe_integer?(step_index) and step_index >= 0 and
+         finite?(remaining_ms) and remaining_ms >= 0 do
+      {:ok, %{cycle: cycle, step_index: step_index, remaining_ms: remaining_ms}}
+    else
+      {:error, :invalid_progress}
+    end
+  end
+
+  defp normalize_progress(_progress), do: {:error, :invalid_progress}
+
+  # Progress crosses JSON as JavaScript numbers. Values outside this range
+  # cannot be represented as exact integers by the browser.
+  defp safe_integer?(value),
+    do: is_integer(value) and value <= 9_007_199_254_740_991
 
   defp zero_action_policy(actions) do
     zeroed_groups =
