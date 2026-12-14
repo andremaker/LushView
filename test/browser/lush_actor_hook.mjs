@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import {mock} from "node:test"
-import {createLushActionsHook} from "../../priv/static/assets/js/lush_actions.js"
+import {createLushActorHook} from "../../priv/static/assets/js/lush_actor_hook.js"
 
 function element(id, attributes = {}, parentElement = null) {
   return {
@@ -43,7 +43,6 @@ function rootWith(control, target) {
       return false
     },
     querySelectorAll(selector) {
-      if (selector === "[data-lush-action-course]") return target.getAttribute("data-lush-action-course") ? [target] : []
       if (selector === "[lush-click]") return [control, target].filter(node => node.getAttribute("lush-click") !== null)
       if (selector === "[lush-mousemove]") return [control, target].filter(node => node.getAttribute("lush-mousemove") !== null)
       return [target]
@@ -53,203 +52,10 @@ function rootWith(control, target) {
     key(name, event) { listeners.get(name)?.(event) },
     mouse(name, event) { listeners.get(name)?.(event) },
     pointer(name, event) { listeners.get(name)?.(event) },
-    handoff(id) { listeners.get("lush:action:handoff")({detail: {id}}) },
     listeners,
     owner,
   })
   return root
-}
-
-const control = element("launch", {
-  "lush-click": "linear",
-  "lush-target": "orb",
-  "lush-velocity": "120, -30",
-})
-const target = element("orb", {"lush-extrapolate": "cx cy", cx: "12", cy: "18"})
-const root = rootWith(control, target)
-const sent = []
-const previews = []
-const resolutions = []
-let reply
-const hook = {
-  el: root,
-  pushEvent(name, payload, callback) {
-    sent.push({name, payload})
-    reply = callback
-  },
-}
-const lifecycle = createLushActionsHook({
-  previewLinearAction(...args) { previews.push(args); return true },
-  resolveLinearActionPreview(...args) { resolutions.push(args) },
-})
-lifecycle.mounted.call(hook)
-assert.equal(root.listeners.size, 5, "click, pointer, and handoff listeners are registered")
-lifecycle.mounted.call(hook)
-assert.equal(root.listeners.size, 5, "remount replaces listeners instead of duplicating them")
-let prevented = false
-root.click({
-  target: control,
-  button: 0,
-  defaultPrevented: false,
-  preventDefault() { prevented = true },
-})
-assert.equal(prevented, true)
-assert.equal(sent.length, 1)
-assert.equal(sent[0].name, "lush:action")
-assert.equal(sent[0].payload.action, "linear")
-assert.equal(sent[0].payload.target, "orb")
-assert.deepEqual(sent[0].payload.velocity, [120, -30])
-assert.deepEqual(sent[0].payload.position, [12, 18])
-assert.ok(Number.isFinite(sent[0].payload.position_timestamp_ms))
-assert.equal(sent[0].payload.position_age_ms, 0)
-assert.equal(previews.length, 1)
-
-const nestedView = element("nested-liveview", {"data-phx-main": ""}, root)
-const nestedControl = element("nested-launch", {
-  "lush-click": "linear",
-  "lush-target": "nested-orb",
-  "lush-velocity": "120 0",
-}, nestedView)
-const sentBeforeNestedClick = sent.length
-let nestedPrevented = false
-root.click({
-  target: nestedControl,
-  button: 0,
-  defaultPrevented: false,
-  preventDefault() { nestedPrevented = true },
-})
-assert.equal(sent.length, sentBeforeNestedClick, "outer hook ignores actions owned by a nested LiveView")
-assert.equal(nestedPrevented, false, "nested action retains its owning LiveView's click event")
-reply({id: sent[0].payload.id, accepted: false})
-assert.deepEqual(resolutions[0], [target, sent[0].payload.id, false])
-root.click({
-  target: control,
-  button: 0,
-  defaultPrevented: false,
-  preventDefault() {},
-})
-reply({id: sent[1].payload.id, accepted: true})
-assert.equal(resolutions.length, 1, "accepted reply keeps preview until matching rendered state")
-root.handoff(sent[1].payload.id)
-assert.equal(resolutions.length, 1, "matching rendered state completes the accepted request")
-control.attrs.set("lush-click", "stop")
-control.attrs.delete("lush-velocity")
-root.click({
-  target: control,
-  button: 0,
-  defaultPrevented: false,
-  preventDefault() {},
-})
-assert.equal(sent[2].payload.action, "stop")
-assert.equal(sent[2].payload.target, "orb")
-assert.equal("velocity" in sent[2].payload, false, "stop payload omits velocity")
-assert.deepEqual(previews[2].slice(1), [sent[2].payload.id, [0, 0], sent[2].payload.position_timestamp_ms],
-  "stop previews zero velocity at the reported logical position timestamp")
-reply({id: sent[2].payload.id, accepted: true})
-root.handoff(sent[2].payload.id)
-assert.equal(resolutions.length, 1, "accepted stop hands off through matching target state")
-control.attrs.set("lush-click", "linear")
-control.attrs.set("lush-velocity", "120 -30")
-root.click({
-  target: control,
-  button: 0,
-  defaultPrevented: false,
-  preventDefault() {},
-})
-lifecycle.destroyed.call(hook)
-assert.equal(resolutions.length, 2, "hook teardown clears any outstanding preview")
-assert.equal(root.listeners.size, 0)
-
-{
-  let frameCallback
-  let frameId = 0
-  globalThis.requestAnimationFrame = callback => { frameCallback = callback; return ++frameId }
-  globalThis.cancelAnimationFrame = () => { frameCallback = null }
-  const actionCourseTarget = element("orb", {
-    cx: "0",
-    cy: "0",
-    "lush-extrapolate": "cx cy",
-    "data-lush-timestamp": "5000",
-    "data-lush-action-course": JSON.stringify({
-      id: "mount-course",
-      started_at: 5000,
-      origin: [0, 0],
-      actions: [{to: [100, 0], duration_ms: 1000}],
-      repeat: false,
-    }),
-  })
-  actionCourseTarget.isConnected = true
-  const actionCourseRoot = rootWith(control, actionCourseTarget)
-  const actionCourseEvents = []
-  const actionCourseHook = {
-    el: actionCourseRoot,
-    pushEvent(name, payload, callback) {
-      actionCourseEvents.push({name, payload})
-      callback?.({server_time_ms: 5000})
-    },
-  }
-  const actionCourseLifecycle = createLushActionsHook({
-    previewLinearAction() { return false },
-    resolveLinearActionPreview() {},
-  })
-  const clock = mock.method(performance, "now", () => 1000)
-  actionCourseLifecycle.mounted.call(actionCourseHook)
-  assert.equal(actionCourseEvents[0]?.name, "lush:clock_ping", "course-only mounts synchronize the server clock")
-  assert.ok(frameCallback, "initial mount registers the course before any LiveView update")
-  const mountedAt = performance.now()
-  frameCallback(mountedAt)
-  assert.ok(Number(actionCourseTarget.getAttribute("cx")) < 0.1, "course begins at its declared origin on initial mount")
-
-  actionCourseTarget.setAttribute("cx", "5")
-  actionCourseTarget.setAttribute("cy", "5")
-  actionCourseLifecycle.updated.call(actionCourseHook)
-  const nextFrame = frameCallback
-  assert.ok(nextFrame, "same-ID updates reschedule a declared course")
-  nextFrame(mountedAt + 500)
-  assert.ok(Math.abs(Number(actionCourseTarget.getAttribute("cx")) - 50) < 0.1,
-    "course retains coordinate ownership through ordinary patches")
-  actionCourseLifecycle.destroyed.call(actionCourseHook)
-  clock.mock.restore()
-}
-
-{
-  // LiveView locks the source of a push until its reply arrives.
-  const scene = rootWith(element("control"), element("ball"))
-  const controller = element("controller")
-  controller.remove = mock.fn()
-  scene.insertAdjacentElement = (where, node) => {
-    assert.equal(where, "afterend")
-    node.parentElement = scene.parentElement
-  }
-  const pushes = []
-  const view = {
-    pushHookEvent(source, _target, event) {
-      return new Promise(resolve => pushes.push({source, event, resolve}))
-    },
-  }
-  const originalPush = () => assert.fail("the scene would be locked")
-  const instance = {el: scene, __view: () => view, pushEvent: originalPush}
-  const previousDocument = globalThis.document
-  globalThis.document = {createElement: () => controller}
-  try {
-    lifecycle.mounted.call(instance)
-    const start = instance.pushEvent("lush:action", {action: "linear"})
-    const stop = instance.pushEvent("lush:action", {action: "stop"})
-    assert.equal(pushes.length, 2, "stop is sent while start awaits a reply")
-    assert.equal(controller.parentElement, scene.owner)
-    for (const push of pushes) {
-      assert.equal(push.source, controller)
-      assert.equal(scene.contains(push.source), false)
-      push.resolve({reply: {accepted: true}})
-    }
-    await Promise.all([start, stop])
-  } finally {
-    lifecycle.destroyed.call(instance)
-    if (previousDocument === undefined) delete globalThis.document
-    else globalThis.document = previousDocument
-  }
-  assert.equal(controller.remove.mock.callCount(), 1)
-  assert.equal(instance.pushEvent, originalPush)
 }
 
 {
@@ -279,7 +85,7 @@ assert.equal(root.listeners.size, 0)
       callback?.({server_time_ms: now})
     },
   }
-  const lifecycle = createLushActionsHook({
+  const lifecycle = createLushActorHook({
     onActorState(actor, state, meta) { actorStates.push({actor, state, meta}) },
     actorSnapThreshold: 1,
     actorReportIntervalMs: 100,
@@ -288,7 +94,7 @@ assert.equal(root.listeners.size, 0)
   try {
     lifecycle.mounted.call(hook)
     const receiveSnapshot = eventHandlers.get("lush:actor_snapshot")
-    assert.equal(typeof receiveSnapshot, "function", "existing LushActions hook receives actor snapshots")
+    assert.equal(typeof receiveSnapshot, "function", "actor hook receives actor snapshots")
 
     receiveSnapshot({
       actor: "pilot",
@@ -313,14 +119,14 @@ assert.equal(root.listeners.size, 0)
     assert.deepEqual(actorStates[0].state.values, {x: 10, y: 20})
     assert.equal(pushed.some(event => event.name === "lush:actor_sample"), false,
       "receiving a server snapshot does not start a report feedback loop")
-    assert.equal(hook._lushActions.reportActorSample("pilot"), true,
+    assert.equal(hook._lushActor.reportActorSample("pilot"), true,
       "input hooks can explicitly report a local actor state")
     assert.equal(pushed.at(-1).name, "lush:actor_sample")
     assert.equal(pushed.at(-1).payload.actor, "pilot")
     assert.deepEqual(pushed.at(-1).payload.values, {x: 10, y: 20})
     assert.equal(Number.isFinite(pushed.at(-1).payload.position_age_ms), true,
       "reports use transit-age fallback until clock synchronization completes")
-    assert.equal(hook._lushActions.reportActorSample("pilot"), false,
+    assert.equal(hook._lushActor.reportActorSample("pilot"), false,
       "reports are throttled by the configured minimum interval")
 
     now = 1500
@@ -352,23 +158,23 @@ assert.equal(root.listeners.size, 0)
       "a later server snapshot still does not report automatically")
 
     now = 1800
-    assert.equal(hook._lushActions.reportActorSample("pilot"), true)
+    assert.equal(hook._lushActor.reportActorSample("pilot"), true)
     assert.deepEqual(pushed.at(-1).payload.values, {x: 10, y: 20},
       "periodic reports carry the pre-snap logical target during recovery")
 
     now = 1850
-    assert.equal(hook._lushActions.reportControlInput("pilot", "move", {
+    assert.equal(hook._lushActor.reportControlInput("pilot", "move", {
       kind: "attribute", name: "x", change_rate: 20,
     }), true)
     assert.deepEqual(pushed.at(-1).payload.values, {x: 10, y: 20},
       "control reports also carry the pre-snap target")
     assert.equal(pushed.at(-1).payload.change_rates.x, 20,
       "control reports reflect the latest input rate")
-    assert.equal(hook._lushActions.actorAdapter.reportSample("pilot", 1890).values.x, 10.8,
+    assert.equal(hook._lushActor.actorAdapter.reportSample("pilot", 1890).values.x, 10.8,
       "the pre-snap target advances with the changed input until expiry")
 
     now = 1950
-    assert.equal(hook._lushActions.reportActorSample("pilot"), true)
+    assert.equal(hook._lushActor.reportActorSample("pilot"), true)
     assert.deepEqual(pushed.at(-1).payload.values, {x: 14, y: 20},
       "periodic reports return to the snapped logical state after recovery expires")
 
@@ -385,7 +191,7 @@ assert.equal(root.listeners.size, 0)
     })
     assert.equal(actorStates.length, statesBeforeStaleSnapshot, "stale actor snapshots are ignored")
     now = 2050
-    assert.equal(hook._lushActions.reportActorSample("pilot"), true)
+    assert.equal(hook._lushActor.reportActorSample("pilot"), true)
     assert.equal(pushed.filter(event => event.name === "lush:actor_sample").length, 5)
   } finally {
     lifecycle.destroyed.call(hook)
@@ -412,7 +218,7 @@ assert.equal(root.listeners.size, 0)
     removeHandleEvent(name) { eventHandlers.delete(name) },
     pushEvent(name, payload, callback) { pushed.push({name, payload}); callback?.({accepted: true}) },
   }
-  const lifecycle = createLushActionsHook({
+  const lifecycle = createLushActorHook({
     onActorState(actor, state) { actorStates.push({actor, state}) },
   })
   const snapshot = (sampledAt, enabled, resumeHeld, rates = {x: 0, y: 0}) => eventHandlers.get("lush:actor_snapshot")({
@@ -498,7 +304,7 @@ assert.equal(root.listeners.size, 0)
       if (name === "lush:control_trigger") callback?.({accepted: true, control: payload.control, input_index: payload.input_index})
     },
   }
-  const lifecycle = createLushActionsHook({})
+  const lifecycle = createLushActorHook({})
   const course = (attribute, factors) => ({
     repeat: false,
     steps: [{actions: [{attribute, factors, options: {}}], completion: "all"}],
@@ -597,7 +403,7 @@ assert.equal(root.listeners.size, 0)
       callback?.({accepted: true, control: payload.control, input_index: payload.input_index})
     },
   }
-  const lifecycle = createLushActionsHook({})
+  const lifecycle = createLushActorHook({})
 
   try {
     lifecycle.mounted.call(hook)
@@ -660,7 +466,7 @@ assert.equal(root.listeners.size, 0)
     removeHandleEvent(name) { eventHandlers.delete(name) },
     pushEvent(name, payload, callback) { pushed.push({name, payload}); callback?.({accepted: true}) },
   }
-  const lifecycle = createLushActionsHook({})
+  const lifecycle = createLushActorHook({})
 
   try {
     lifecycle.mounted.call(hook)
@@ -732,7 +538,7 @@ assert.equal(root.listeners.size, 0)
     removeHandleEvent(name) { eventHandlers.delete(name) },
     pushEvent(name, payload, callback) { pushed.push({name, payload}); callback?.({accepted: true}) },
   }
-  const lifecycle = createLushActionsHook({})
+  const lifecycle = createLushActorHook({})
 
   try {
     lifecycle.mounted.call(hook)
@@ -807,7 +613,7 @@ assert.equal(root.listeners.size, 0)
     removeHandleEvent(name) { handlers.delete(name) },
     pushEvent(_name, _payload, callback) { callback?.({server_time_ms: now}) },
   }
-  const lifecycle = createLushActionsHook({previewLinearAction() {}, resolveLinearActionPreview() {}})
+  const lifecycle = createLushActorHook({})
 
   try {
     lifecycle.mounted.call(hook)
@@ -883,7 +689,7 @@ assert.equal(root.listeners.size, 0)
     removeHandleEvent(name) { eventHandlers.delete(name) },
     pushEvent(name, payload, callback) { pushed.push({name, payload}); callback?.({accepted: true}) },
   }
-  const lifecycle = createLushActionsHook({})
+  const lifecycle = createLushActorHook({})
   const report = (sampledAt, buttonSet, inputs = [{actor: "pilot", kind: "vector", name: "position"}]) => eventHandlers.get("lush:actor_snapshot")({
     actor: "pilot", sampled_at_ms: sampledAt, values: {x: 0, y: 0, width: 5}, change_rates: {x: 0, y: 0, width: 0},
     change_rate_bases: {x: 100, y: 100, width: 20}, boundaries: {x: [-100, 100], y: [-100, 100], width: [0, 100]},
@@ -958,4 +764,4 @@ assert.equal(root.listeners.size, 0)
 
 
 
-console.log("Lush action delegation, actor snapshots, and cleanup checks passed")
+console.log("Lush actor hook, actor snapshots, and cleanup checks passed")

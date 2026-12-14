@@ -8,7 +8,7 @@ underlying state.
 
 ## Browser framework interface
 
-When the `LushActions` hook is loaded, LushView exposes its browser API
+When the `LushActor` browser hook is loaded, LushView exposes its browser API
 as `window.LushView` (also available as `globalThis.LushView`). The
 interface groups capabilities under namespaces. Actor state is currently
 available through `actors`, and framework notifications through `events`:
@@ -99,176 +99,66 @@ browser executes its multi-step definition locally and presents its values
 through `actor_bindings/2`, without waiting for another server sample to move
 through each step.
 
-## Renderer-independent movement API
+## Use the actor runtime
 
-The JavaScript runtime in `priv/static/assets/js/lush_movement.js` can be
-used without a DOM or animation renderer. `createMovement(options)` creates an
-independent two-axis movement timeline. Give it an initial `position`, optional
-`velocity` (pixels per second), and optional per-axis `bounds` as
-`[[minX, maxX], [minY, maxY]]`. `policy: "client-responsive"` enables immediate
-local previews and responsive reconciliation. Options such as `baseSpeed`,
-`bufferMs`, `maxExtrapolationMs`, `correctionDurationMs`, `previewLimitMs`,
-`snapWindowMs`, and `snapThreshold` tune its behavior.
-
-Feed server samples to `receive(sample, now)`. A sample contains `position`,
-`velocity`, and a server monotonic `timestamp`. Use `id` to match a local
-preview and `course` to set a timestamped action course. Pass `course: null`
-to clear it. Calling `frame(now)` returns `{values, active}`. The `values` map holds
-numeric arrays by axis name, and `active` indicates whether the timeline still needs
-sampling. `sample(now)` returns copied position and velocity arrays. All `now`
-arguments are client monotonic milliseconds. Server sample timestamps use the
-server's monotonic clock.
+Register the browser hook in the application JavaScript entry point:
 
 ```js
-import {
-  createMovement,
-  estimateServerClockOffset,
-} from "lush_view/priv/static/assets/js/lush_movement.js"
+import {createLushActorHook} from "lush_view/priv/static/assets/js/lush_actor_hook.js"
 
-const movement = createMovement({
-  position: [80, 40],
-  bounds: [[0, 240], [0, 120]],
-  policy: "client-responsive",
-  baseSpeed: 120,
-})
-
-function onClockReply(sentAt, serverTime) {
-  const receivedAt = performance.now()
-  const offset = estimateServerClockOffset(sentAt, receivedAt, serverTime)
-  if (offset !== null) movement.setClockOffset(offset, receivedAt)
-}
-
-movement.preview("move-1", [120, 0], performance.now())
-
-function onServerSample(sample) {
-  movement.receive(sample, performance.now())
-}
-
-// Call from your renderer's frame loop.
-function draw(ctx, now) {
-  const {position: [x, y]} = movement.sample(now)
-  ctx.fillRect(x, y, 10, 10)
-}
+Hooks.LushActor = createLushActorHook()
 ```
 
-`preview(id, velocity, now, baseSpeed)` starts a local linear prediction.
-`resolve(id, accepted)` clears it when the request is rejected. `setCourse(course, now)`
-accepts the server's action course object or its JSON string.
-`estimateServerClockOffset(sentAt, receivedAt, serverTime)` estimates the
-server-minus-client clock offset from a ping midpoint, and
-`extrapolateVectorPx(origin, velocity, elapsedMs, maximumMs)` is a standalone
-bounded-time vector extrapolation helper. The existing DOM adapter continues
-to use this same movement API for attribute rendering.
-
-## Declarative server action targets
-
-`LushActions` can run a target from its `:action_targets` config without a
-custom `handle_lush_action/2` callback. A target with
-`speed_px_per_second` treats the client vector as a direction and applies the
-configured server speed. `bounds` clamps its private server position. For
-client-responsive targets, also set a positive `base_speed` and reconciliation
-mode. The library keeps runtime state private and provides the current position
-through `LushActions.position(socket, target)`.
-
-The hook publishes per-target render samples in the `:lush` assign by
-default. A LiveView can choose another assign name by passing an option to the
-hook, for example `on_mount({LushActions, [assign: :scene]})`; the target
-samples are then available in `@scene["movement-circle"]`.
+Attach the server lifecycle hook to each LiveView that uses actors. Configure
+actors with `LushView.lush/2`, then render their values through an actor
+component:
 
 ```elixir
-action_targets = %{
-  "movement-circle" => %{
-    position: [150, 150],
-    velocity: [0, 0],
-    speed_px_per_second: 180,
-    base_speed: 180,
-    bounds: [[40, 360], [40, 260]],
-    reconciliation: %{policy: :client_responsive}
-  },
-  "patrol-circle" => %{
-    position: [150, 150],
-    velocity: [0, 0],
-    base_speed: 180,
-    bounds: [[40, 360], [150, 150]],
-    action_course: %{axis: :x, pause_ms: 350}
-  }
-}
+defmodule MyAppWeb.SceneLive do
+  use MyAppWeb, :live_view
+  on_mount {LushView.ActorRuntime, []}
+
+  def mount(_params, _session, socket) do
+    {:ok, LushView.lush(socket, actors: [
+      circle: [attributes: %{x: %{value: 40, change_rate_base: 180},
+                            y: %{value: 80, change_rate_base: 180}},
+               vectors: [position: {:x, :y}]]
+    ])}
+  end
+end
 ```
 
-An `action_course` target builds a repeating course when it receives a linear
-action. `axis` selects `:x` or `:y`; its configured bounds provide the two
-turning points, `base_speed` sets leg speed, and `pause_ms` sets each endpoint
-pause. Samples in the render assign are keyed by target ID and contain
-`position`, `velocity`, `sampled_at`, `action_id`, `action_course`, `phase`, and
-`updates`.
-
-## Keyboard vectors
-
-`createLushKeyboardVectorsHook()` adds held-key directional input to a LiveView
-that also uses the `LushActions` hook. Arrow keys are the default; set
-`data-key-up`, `data-key-down`, `data-key-left`, and `data-key-right` to browser
-`KeyboardEvent.code` values to customize the bindings. Set `data-key-target` and
-`data-key-speed` on the hook element to choose the allowed action target and
-speed. The hook sends immediate linear or stop requests through the reserved
-`lush:action` event, normalizes diagonals, and releases held keys on blur or
-page hide.
-
-## Legacy 2D movement courses
-
-`LushView.ActionCourseOld` builds the legacy server-timestamped 2D course
-and samples its position and velocity deterministically at any absolute server time. A leg
-uses a straight path between its current point and `to`. Set `ramp_ms` to use a
-symmetric acceleration and deceleration ramp; the ramp time is part of
-`duration_ms`. Omitting it gives constant speed. Pause actions hold position
-with zero velocity. Repeating action courses must end at their origin, so the loop is
-continuous. A nonrepeating action course holds its last point after completion.
-
-```elixir
-started_at = System.monotonic_time(:millisecond)
-
-action_course =
-  LushView.ActionCourseOld.new!(
-    id: "patrol",
-    started_at: started_at,
-    origin: [80, 40],
-    actions: [
-      %{to: [180, 40], duration_ms: 1_500, ramp_ms: 300},
-      %{pause_ms: 400},
-      %{to: [80, 40], duration_ms: 1_500, ramp_ms: 300}
-    ],
-    repeat: true
-  )
-
-sampled_at = System.monotonic_time(:millisecond)
-json = JSON.encode!(LushView.ActionCourseOld.to_json_map(action_course))
-sample = LushView.ActionCourseOld.sample(action_course, sampled_at)
-```
-
-Assign `json`, `sample`, and `sampled_at` in the LiveView, then place the JSON
-and sampled initial state on the element animated by the browser runtime. Put
-`LushActions` on a parent element, and use `lush-extrapolate` to name the
-SVG attributes that follow the sampled position:
+A function component can receive all named actor values. `actor_bindings/2`
+creates the browser binding metadata from that assign:
 
 ```heex
-<div id="patrol-scene" phx-hook="LushActions">
-  <svg viewBox="0 0 260 80">
-    <circle
-      id="patrol"
-      r="8"
-      data-lush-action-course={@json}
-      data-lush-timestamp={@sampled_at}
-      lush-extrapolate="cx cy"
-      cx={Enum.at(@sample.position, 0)}
-      cy={Enum.at(@sample.position, 1)}
-    />
-  </svg>
-</div>
+<.circle {@lush.circle} />
 ```
 
-The wire format uses `id`, absolute monotonic `started_at`, `origin: [x, y]`,
-and ordered actions. Each action is either `{to: [x, y], duration_ms, ramp_ms?}`
-or `{pause_ms}`. The `repeat` flag defaults to `true`.
-`ActionCourseOld.sample/2` returns
-`%{position: [x, y], velocity: [vx, vy], completed?: boolean()}` with velocity
-in pixels per second. Times and durations use milliseconds. Keep
-`started_at` and browser timestamps in the same server clock domain.
+```elixir
+import LushView, only: [actor_bindings: 2]
+
+attr :__lush__, :map, required: true
+attr :x, :number, required: true
+attr :y, :number, required: true
+
+def circle(assigns) do
+  ~H"""
+  <circle
+    id={"actor-#{@__lush__.name}"}
+    phx-hook="LushActor"
+    {actor_bindings(assigns, %{x: "cx", y: "cy"})}
+    cx={@x}
+    cy={@y}
+  />
+  """
+end
+```
+
+The actor runtime accepts `lush:actor_sample`, `lush:control_trigger`,
+`lush:control_pointer`, and `lush:clock_ping` events. Its browser hook runs
+configured courses and controls locally, reports inputs to the server, and
+reconciles the actor state using its configured policy. Values and bindings are
+unit-agnostic; consumers decide how each attribute affects the rendered
+element. See [the actor API guide](docs/actor-api-migration.md) for control,
+course, boundary, and reconciliation behavior.

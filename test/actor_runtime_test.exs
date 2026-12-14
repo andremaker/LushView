@@ -3,7 +3,6 @@ defmodule LushView.ActorRuntimeTest do
 
   alias LushView.ActorRuntime
   alias LushView.ActionCourse
-  alias LushView.LushActions
 
   test "named scalar samples match the shared browser fixture" do
     fixture =
@@ -810,17 +809,26 @@ defmodule LushView.ActorRuntimeTest do
              )
   end
 
-  test "LushActions on_mount attaches actor event and timer hooks automatically" do
+  test "ActorRuntime on_mount attaches actor event and timer hooks automatically" do
     socket = %Phoenix.LiveView.Socket{
-      assigns: %{__changed__: %{}, action_targets: %{}},
+      assigns: %{__changed__: %{}},
       private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}}
     }
 
-    assert {:cont, socket} = LushActions.on_mount(:default, %{}, %{}, socket)
+    assert {:cont, socket} = ActorRuntime.on_mount(:default, %{}, %{}, socket)
     lifecycle = socket.private.lifecycle
 
     assert Enum.any?(lifecycle.handle_event, &(&1.id == :lush_actor_sample))
     assert Enum.any?(lifecycle.handle_info, &(&1.id == :lush_actor_tick))
+  end
+
+  test "actor runtime answers clock pings with server monotonic time" do
+    socket = %Phoenix.LiveView.Socket{}
+
+    assert {:halt, %{server_time_ms: server_time_ms}, ^socket} =
+             ActorRuntime.handle_event("lush:clock_ping", %{}, socket)
+
+    assert is_integer(server_time_ms)
   end
 
   test "actor tick intervals default when absent and accept any finite positive duration" do

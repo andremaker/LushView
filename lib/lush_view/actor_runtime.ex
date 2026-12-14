@@ -18,6 +18,7 @@ defmodule LushView.ActorRuntime do
   @trigger_event "lush:control_trigger"
   @pointer_event "lush:control_pointer"
   @snapshot_event "lush:actor_snapshot"
+  @clock_event "lush:clock_ping"
   @tick_message :lush_actor_tick
   @default_tick_interval_ms 100
 
@@ -71,6 +72,10 @@ defmodule LushView.ActorRuntime do
 
   def handle_event(@pointer_event, params, socket) do
     handle_event_at(@pointer_event, params, socket, System.monotonic_time(:millisecond))
+  end
+
+  def handle_event(@clock_event, _params, socket) do
+    {:halt, %{server_time_ms: System.monotonic_time(:millisecond)}, socket}
   end
 
   def handle_event(_event, _params, socket), do: {:cont, socket}

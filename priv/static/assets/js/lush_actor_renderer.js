@@ -136,3 +136,42 @@ export function parseBindings(element) {
     return {}
   }
 }
+
+/** Preserve actor-rendered attributes across a matching LiveView patch. */
+export function preserveActorAttributes(from, to) {
+  if (!from?.isConnected || typeof to?.getAttribute !== "function" ||
+      from.tagName !== to.tagName || (from.id && to.id && from.id !== to.id)) return false
+
+  const actor = from.getAttribute?.("data-lush-actor")
+  if (!actor || to.getAttribute("data-lush-actor") !== actor) return false
+
+  const currentBindings = parseBindings(from)
+  const nextBindings = parseBindings(to)
+  let preserved = false
+
+  for (const [attribute, binding] of Object.entries(nextBindings)) {
+    const currentBinding = currentBindings[attribute]
+    const sameBinding = typeof binding === "string"
+      ? binding === currentBinding
+      : binding?.component === currentBinding?.component && binding?.axis === currentBinding?.axis
+    if (!sameBinding) continue
+
+    if (typeof binding === "string") {
+      const current = from.getAttribute(binding)
+      if (current !== null && to.getAttribute(binding) !== null) {
+        to.setAttribute(binding, current)
+        preserved = true
+      }
+      continue
+    }
+
+    const current = from.getAttribute(binding.component)
+    if (current && typeof current === "object" && current[binding.axis] !== undefined &&
+        to.getAttribute(binding.component) !== null) {
+      to.setAttribute(binding.component, binding.axis, current[binding.axis])
+      preserved = true
+    }
+  }
+
+  return preserved
+}

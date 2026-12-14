@@ -1,9 +1,8 @@
 import assert from "node:assert/strict"
 import {mock} from "node:test"
 import {createActorAdapter} from "../../priv/static/assets/js/lush_actor_runtime.js"
-import {createActorRenderer} from "../../priv/static/assets/js/lush_actor_renderer.js"
-import {createLushActionsHook} from "../../priv/static/assets/js/lush_actions.js"
-import {preserveAnimationAttributes} from "../../priv/static/assets/js/lush_renderer.js"
+import {createActorRenderer, preserveActorAttributes} from "../../priv/static/assets/js/lush_actor_renderer.js"
+import {createLushActorHook} from "../../priv/static/assets/js/lush_actor_hook.js"
 
 function boundElement(actor, bindings, attrs = {}) {
   return {
@@ -23,6 +22,22 @@ function bindingRoot(elements) {
   return {querySelectorAll(selector) {
     return selector === "[data-lush-actor]" ? elements.filter(element => element.isConnected) : []
   }}
+}
+
+{
+  const source = boundElement("pilot", {x: "cx"}, {cx: "14.25"})
+  const target = boundElement("pilot", {x: "cx"}, {cx: "12"})
+  assert.equal(preserveActorAttributes(source, target), true)
+  assert.equal(target.getAttribute("cx"), "14.25",
+    "LiveView patches keep the current presentation for matching actor bindings")
+
+  const changedBinding = boundElement("pilot", {x: "data-x"}, {"data-x": "12"})
+  assert.equal(preserveActorAttributes(source, changedBinding), false,
+    "a changed binding remains under the new LiveView output")
+
+  const otherActor = boundElement("camera", {x: "cx"}, {cx: "12"})
+  assert.equal(preserveActorAttributes(source, otherActor), false,
+    "an element owned by another actor is not overwritten")
 }
 
 {
@@ -109,14 +124,6 @@ function bindingRoot(elements) {
     "DOM output does not feed back into logical actor values")
   renderer.destroy()
   assert.equal(canceled.length, 0, "completed schedules require no cancellation")
-}
-
-{
-  const source = boundElement("pilot", {x: "cx"}, {cx: "14.25"})
-  const target = boundElement("pilot", {x: "cx"}, {cx: "12"})
-  preserveAnimationAttributes(source, target, 1500)
-  assert.equal(target.getAttribute("cx"), "14.25",
-    "LiveView patch preservation keeps the current actor presentation until the next logical frame")
 }
 
 {
@@ -278,7 +285,7 @@ function bindingRoot(elements) {
       callback?.({server_time_ms: now})
     },
   }
-  const lifecycle = createLushActionsHook({previewLinearAction() {}, resolveLinearActionPreview() {}})
+  const lifecycle = createLushActorHook({})
   try {
     lifecycle.mounted.call(hook)
     publicInterface = globalThis.window.LushView
@@ -301,7 +308,7 @@ function bindingRoot(elements) {
     assert.deepEqual(publicActor.config.boundaries, {x: [0, 10]})
     assert.equal(publicActor.server.sample.sampled_at_ms, 1000)
     assert.equal(publicUpdates.length, 1)
-    assert.equal(hook._lushActions.reportControlInput("pilot", "arrows", {
+    assert.equal(hook._lushActor.reportControlInput("pilot", "arrows", {
       kind: "vector", name: "movement", fractions: {x: 1},
     }), true)
     const updatedActor = publicInterface.actors.get("pilot", {within: root})

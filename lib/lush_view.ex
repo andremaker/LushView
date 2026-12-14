@@ -1,9 +1,9 @@
 defmodule LushView do
   @moduledoc """
-  Reusable pixel vector math and LiveView action handling.
+  Actor values, action courses, controls, and LiveView integration.
 
-  See `LushView.MotionVector` for deterministic pixel motion helpers and
-  `LushView.LushActions` for the reserved LiveView action lifecycle hook.
+  Use `LushView.ActorRuntime` as the LiveView lifecycle hook for actor samples,
+  control inputs, and server ticks.
   """
 
   import Phoenix.Component, only: [assign: 3]
