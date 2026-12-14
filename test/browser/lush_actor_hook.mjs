@@ -58,6 +58,32 @@ function rootWith(control, target) {
   return root
 }
 
+function captureTimeouts() {
+  const scheduled = []
+  const setTimeoutMock = mock.method(globalThis, "setTimeout", (callback, delay = 0) => {
+    const timer = {callback, delay, canceled: false}
+    scheduled.push(timer)
+    return timer
+  })
+  const clearTimeoutMock = mock.method(globalThis, "clearTimeout", timer => {
+    if (timer) timer.canceled = true
+  })
+
+  return {
+    scheduled,
+    runNext(delay) {
+      const timer = scheduled.find(timer => !timer.canceled && timer.delay === delay)
+      assert.ok(timer, `expected a scheduled ${delay} ms actor tick`)
+      timer.canceled = true
+      timer.callback()
+    },
+    restore() {
+      setTimeoutMock.mock.restore()
+      clearTimeoutMock.mock.restore()
+    },
+  }
+}
+
 {
   const root = rootWith(element("control"), element("target"))
   const eventHandlers = new Map()
@@ -460,6 +486,7 @@ function rootWith(control, target) {
   const pushed = []
   let now = 1_000
   const clock = mock.method(performance, "now", () => now)
+  const timers = captureTimeouts()
   const hook = {
     el: root,
     handleEvent(name, callback) { eventHandlers.set(name, callback); return name },
@@ -471,7 +498,7 @@ function rootWith(control, target) {
   try {
     lifecycle.mounted.call(hook)
     eventHandlers.get("lush:actor_snapshot")({
-      actor: "pilot", sampled_at_ms: 1_000, values: {x: 10, y: 20}, change_rates: {x: 0, y: 0},
+      actor: "pilot", sampled_at_ms: 1_000, actor_tick_interval_ms: 50, values: {x: 10, y: 20}, change_rates: {x: 0, y: 0},
       change_rate_bases: {x: 100, y: 100}, boundaries: {x: [0, 200], y: [0, 100]},
       vectors: {position: ["x", "y"]}, reconciliation: "server_authoritative",
       controls: {aim: {
@@ -484,22 +511,35 @@ function rootWith(control, target) {
       target: scene, pointerId: 1, clientX: 36, clientY: 68,
       composedPath() { return [scene, root] },
     })
-    assert.deepEqual(pushed.find(event => event.name === "lush:control_pointer"), {
-      name: "lush:control_pointer", payload: {control: "aim", input_index: 1, point: [13, 24]},
-    }, "mouse target mode sends coordinates transformed into the SVG viewBox frame")
+    assert.equal(pushed.some(event => event.name === "lush:control_pointer"), false,
+      "mouse target movement is buffered until the actor tick")
     const predicted = windowRef.LushView.actors.get("pilot", {within: root}).state
     assert.equal(predicted.courseId, "aim-run-1",
       "target input starts its matching target course locally")
     assert.deepEqual(predicted.changeRates, {x: 60, y: 80},
       "a 3:4 pointer direction uses normalized 0.6/0.8 base-rate multipliers")
-    now = 1_050
-    assert.deepEqual(windowRef.LushView.actors.get("pilot", {within: root}).state.values, {x: 13, y: 24},
-      "the normalized client course reaches the exact target at its derived completion time")
+    root.pointer("pointermove", {
+      target: scene, pointerId: 1, clientX: 40, clientY: 76,
+      composedPath() { return [scene, root] },
+    })
+    hook._lushActor.syncClock()
+    const latestPrediction = windowRef.LushView.actors.get("pilot", {within: root}).state
+    assert.equal(latestPrediction.courseId, "aim-run-2",
+      "a newer pointer event updates the local course before server delivery")
+    now = 1_100
+    assert.deepEqual(windowRef.LushView.actors.get("pilot", {within: root}).state.values, {x: 15, y: 28})
+    timers.runNext(50)
+    assert.deepEqual(pushed.find(event => event.name === "lush:control_pointer"), {
+      name: "lush:control_pointer", payload: {control: "aim", input_index: 2, point: [15, 28]},
+    }, "the tick sends only the latest target using the configured actor interval")
 
     assert.equal(windowRef.LushView.controls.pointer("aim", {point: [120, 60]}, {within: root}), true,
       "the scoped JavaScript pointer method uses the same target path")
+    assert.equal(pushed.filter(event => event.name === "lush:control_pointer").length, 1,
+      "programmatic pointer input is buffered too")
+    timers.runNext(50)
     assert.deepEqual(pushed.filter(event => event.name === "lush:control_pointer").at(-1).payload, {
-      control: "aim", input_index: 2, point: [120, 60],
+      control: "aim", input_index: 3, point: [120, 60],
     })
     eventHandlers.get("lush:actor_snapshot")({
       actor: "pilot", sampled_at_ms: now, values: {x: 120, y: 60}, change_rates: {x: 0, y: 0},
@@ -512,10 +552,20 @@ function rootWith(control, target) {
       }},
     })
     windowRef.LushView.controls.pointer("aim", {point: [130, 70]}, {within: root})
+    timers.runNext(50)
     assert.equal(pushed.filter(event => event.name === "lush:control_pointer").at(-1).payload.input_index, 6,
       "a server-published accepted input index seeds future browser sequence numbers")
+
+    windowRef.LushView.controls.pointer("aim", {point: [140, 80]}, {within: root})
+    const pendingFlush = timers.scheduled.find(timer => !timer.canceled && timer.delay === 50)
+    assert.ok(pendingFlush, "a new pointer report is waiting for the next actor tick")
+    lifecycle.destroyed.call(hook)
+    assert.equal(pendingFlush.canceled, true, "teardown cancels the pending pointer flush")
+    assert.equal(pushed.filter(event => event.name === "lush:control_pointer").length, 3,
+      "teardown does not send a late pointer event")
   } finally {
     lifecycle.destroyed.call(hook)
+    timers.restore()
     clock.mock.restore()
     if (originalWindow === undefined) delete globalThis.window
     else globalThis.window = originalWindow
@@ -532,6 +582,7 @@ function rootWith(control, target) {
   const pushed = []
   let now = 1_000
   const clock = mock.method(performance, "now", () => now)
+  const timers = captureTimeouts()
   const hook = {
     el: root,
     handleEvent(name, callback) { eventHandlers.set(name, callback); return name },
@@ -543,7 +594,7 @@ function rootWith(control, target) {
   try {
     lifecycle.mounted.call(hook)
     eventHandlers.get("lush:actor_snapshot")({
-      actor: "pilot", sampled_at_ms: 1_000, values: {x: 10, y: 20}, change_rates: {x: 0, y: 0},
+      actor: "pilot", sampled_at_ms: 1_000, actor_tick_interval_ms: 100, values: {x: 10, y: 20}, change_rates: {x: 0, y: 0},
       change_rate_bases: {x: 100, y: 100}, boundaries: {x: [0, 200], y: [0, 100]},
       vectors: {position: ["x", "y"]}, reconciliation: "server_authoritative",
       controls: {drag: {
@@ -559,24 +610,30 @@ function rootWith(control, target) {
     assert.equal(pushed.some(event => event.name === "lush:control_pointer"), false,
       "the first displacement event establishes a baseline")
     move(75, 80)
+    move(85, 90)
+    assert.equal(pushed.some(event => event.name === "lush:control_pointer"), false,
+      "displacement events are buffered while local state updates immediately")
+    assert.deepEqual(window.LushView.actors.get("pilot", {within: root}).state.values, {x: 35, y: 50},
+      "each pointer delta is applied locally before the actor tick")
+    timers.runNext(100)
     assert.deepEqual(pushed.find(event => event.name === "lush:control_pointer"), {
-      name: "lush:control_pointer", payload: {control: "drag", input_index: 1, delta: [15, 20]},
-    })
-    assert.deepEqual(window.LushView.actors.get("pilot", {within: root}).state.values, {x: 25, y: 40},
-      "displacement updates the browser actor immediately")
+      name: "lush:control_pointer", payload: {control: "drag", input_index: 2, delta: [25, 30]},
+    }, "the tick sends one accumulated displacement preserving the full movement")
 
     root.pointer("pointerleave", {target: scene, pointerId: 1, composedPath() { return [scene, root] }})
     move(100, 100)
     assert.equal(pushed.filter(event => event.name === "lush:control_pointer").length, 1,
       "pointer leave resets the baseline without applying an unintended jump")
     move(110, 110)
-    assert.deepEqual(pushed.filter(event => event.name === "lush:control_pointer").at(-1).payload.delta, [10, 10])
     root.pointer("pointercancel", {target: scene, pointerId: 1, composedPath() { return [scene, root] }})
     move(120, 120)
-    assert.equal(pushed.filter(event => event.name === "lush:control_pointer").length, 2,
+    assert.equal(pushed.filter(event => event.name === "lush:control_pointer").length, 1,
       "pointer cancellation also resets the displacement baseline")
+    timers.runNext(100)
+    assert.deepEqual(pushed.filter(event => event.name === "lush:control_pointer").at(-1).payload.delta, [10, 10])
   } finally {
     lifecycle.destroyed.call(hook)
+    timers.restore()
     clock.mock.restore()
     if (originalWindow === undefined) delete globalThis.window
     else globalThis.window = originalWindow

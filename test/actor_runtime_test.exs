@@ -851,6 +851,27 @@ defmodule LushView.ActorRuntimeTest do
     end
   end
 
+  test "actor snapshots expose the configured tick interval to the browser" do
+    socket = %Phoenix.LiveView.Socket{
+      transport_pid: self(),
+      assigns: %{__changed__: %{}},
+      private: %{
+        lifecycle: %Phoenix.LiveView.Lifecycle{},
+        live_temp: %{push_events: []}
+      }
+    }
+
+    socket = ActorRuntime.attach(socket, tick_interval_ms: 250)
+
+    socket =
+      LushView.lush(socket,
+        actors: [pilot: [attributes: %{x: %{value: 0}}]]
+      )
+
+    assert [["lush:actor_snapshot", snapshot]] = Phoenix.LiveView.Utils.get_push_events(socket)
+    assert snapshot.actor_tick_interval_ms == 250
+  end
+
   test "connected initialization publishes a serializable actor snapshot" do
     socket = %Phoenix.LiveView.Socket{transport_pid: self(), assigns: %{__changed__: %{}}}
 

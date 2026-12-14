@@ -1868,6 +1868,8 @@ defmodule LushView.ActorRuntime do
 
     %{
       actor: Atom.to_string(actor_name),
+      actor_tick_interval_ms:
+        Map.get(runtime, :actor_tick_interval_ms, @default_tick_interval_ms),
       sampled_at_ms: sampled_at,
       values: string_keyed(actor_state.attributes, & &1.value),
       change_rates: string_keyed(actor_state.attributes, & &1.change_rate),

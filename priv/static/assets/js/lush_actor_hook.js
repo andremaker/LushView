@@ -79,6 +79,8 @@ export function createLushActorHook({
       let estimatedOneWayMs = 0
       let estimatedServerMinusClientMs = null
       let actorSnapshotRef = null
+      let actorTickIntervalMs = 100
+      let pointerFlushTimer = null
       const lastActorReports = new Map()
       const heldKeys = new Map()
       const heldMouseButtons = new Set()
@@ -86,6 +88,7 @@ export function createLushActorHook({
       const controlAvailability = new Map()
       const keyboardBindings = new Map()
       const pointerBaselines = new Map()
+      const pendingPointerControls = new Map()
       const controlInputIndices = new Map()
       const pointerServerIndices = new Map()
       let unregisterControlHandlers = null
@@ -109,6 +112,18 @@ export function createLushActorHook({
           actorRenderer.render(snapshot.actor, performance.now())
           updateKeyboardAvailability()
           return
+        }
+
+        if (Number.isFinite(snapshot.actor_tick_interval_ms) && snapshot.actor_tick_interval_ms > 0) {
+          const nextInterval = Math.max(1, Math.ceil(snapshot.actor_tick_interval_ms))
+          if (nextInterval !== actorTickIntervalMs) {
+            actorTickIntervalMs = nextInterval
+            if (pointerFlushTimer !== null) {
+              clearTimeout(pointerFlushTimer)
+              pointerFlushTimer = null
+              schedulePointerFlush()
+            }
+          }
         }
 
         if (!clockSyncStarted) syncClock()
@@ -489,6 +504,40 @@ export function createLushActorHook({
         }
       }
 
+      function schedulePointerFlush() {
+        if (destroyed || pointerFlushTimer !== null || pendingPointerControls.size === 0) return
+        pointerFlushTimer = setTimeout(flushPointerControls, actorTickIntervalMs)
+      }
+
+      function flushPointerControls() {
+        pointerFlushTimer = null
+        if (destroyed) return
+        const pending = [...pendingPointerControls.entries()]
+        pendingPointerControls.clear()
+        for (const [name, event] of pending) {
+          pushControlEvent("lush:control_pointer", {
+            control: name,
+            input_index: event.index,
+            ...event.movement,
+          }, name, event.index)
+        }
+        schedulePointerFlush()
+      }
+
+      function queuePointerControl(name, control, index, movement) {
+        const previous = pendingPointerControls.get(name)
+        if (control.mode === "displacement" && previous?.mode === "displacement") {
+          movement = {
+            delta: [
+              previous.movement.delta[0] + movement.delta[0],
+              previous.movement.delta[1] + movement.delta[1],
+            ],
+          }
+        }
+        pendingPointerControls.set(name, {mode: control.mode, index, movement})
+        schedulePointerFlush()
+      }
+
       function triggerControl(name) {
         const selected = controlConfig(name, "trigger")
         if (!selected) return false
@@ -610,7 +659,7 @@ export function createLushActorHook({
           }
         }
         if (!payloadValue) return false
-        pushControlEvent("lush:control_pointer", {control: name, input_index: index, ...payloadValue}, name, index)
+        queuePointerControl(name, control, index, payloadValue)
         return true
       }
 
@@ -698,6 +747,9 @@ export function createLushActorHook({
         destroyed = true
         clockSyncGeneration++
         clearTimeout(clockSyncTimer)
+        clearTimeout(pointerFlushTimer)
+        pointerFlushTimer = null
+        pendingPointerControls.clear()
         if (actorSnapshotRef) hook.removeHandleEvent?.(actorSnapshotRef)
         actorSnapshotRef = null
         actorRenderer.destroy()
