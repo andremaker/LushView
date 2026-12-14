@@ -2,6 +2,18 @@ import assert from "node:assert/strict"
 import {readFileSync} from "node:fs"
 import {advanceAttributes, createActorAdapter, createActorRuntime} from "../../priv/static/assets/js/lush_actor_runtime.js"
 
+{
+  const adapter = createActorAdapter()
+  adapter.attachActor("camera", {
+    values: {yaw: 10, radius: 4}, changeRates: {yaw: 0, radius: 0},
+    boundaries: {yaw: [-90, 90]}, sampledAtMs: 0,
+    controls: {look: {enabled: true, inputs: [{actor: "camera", kind: "attribute", name: "yaw"}]}},
+  })
+  assert.equal(adapter.applyControlInput("camera", "look", {kind: "attribute", name: "yaw", delta: 7}, 10).state.values.yaw, 17)
+  assert.equal(adapter.applyControlInput("camera", "look", {kind: "attribute", name: "yaw", delta: 100}, 20).state.values.yaw, 90)
+  assert.equal(adapter.getState("camera", 30).values.yaw, 90)
+}
+
 const fixtures = JSON.parse(readFileSync(new URL("../fixtures/attribute_runtime_parity.json", import.meta.url)))
 
 for (const fixture of fixtures.cases) {
@@ -14,6 +26,26 @@ for (const fixture of fixtures.cases) {
 
   assert.deepEqual(result.values, fixture.expected_values, `${fixture.name}: values`)
   assert.deepEqual(result.changeRates, fixture.expected_change_rates, `${fixture.name}: effective change rates`)
+}
+
+{
+  const adapter = createActorAdapter()
+  adapter.attachActor("movement-actor", {
+    values: {x: 0, y: 0, z: 0},
+    changeRateBases: {x: 68, y: 68, z: 68},
+    vectors: {movement: ["x", "y", "z"]},
+    reconciliation: "client_responsive",
+  })
+
+  const rejectedSampleReply = adapter.receiveSnapshot({
+    actor: "movement-actor",
+    sampled_at_ms: 200,
+    values: {x: 0, y: 0, z: 0},
+    change_rates: {x: 0, y: 0, z: 0},
+  }, {clientNowMs: 200})
+
+  assert.equal(rejectedSampleReply.accepted, true,
+    "partial rejected-sample replies reuse the registered movement vector when deriving reconciliation thresholds")
 }
 
 function courseSnapshot({

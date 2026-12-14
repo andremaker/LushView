@@ -732,6 +732,18 @@ defmodule LushView.ActorRuntime do
          true <- binding in Map.get(control, :inputs, []) || {:error, :unbound_control_input},
          %{attributes: _attributes} = actor_state <- actor_state || {:error, :unknown_actor},
          {:ok, contribution} <- normalize_control_input(actor_state, kind, target_name, input) do
+      if match?(%{kind: :attribute_delta}, contribution) do
+        socket = advance_actor(socket, actor_name, now_ms)
+        actor_state = get_in(runtime(socket), [@actors_key, actor_name])
+        state = Map.fetch!(actor_state.attributes, target_name)
+        {value, rate} = clamp_and_constrain(state.value + contribution.delta, state.change_rate, state.boundaries)
+        attributes = Map.put(actor_state.attributes, target_name, %{state | value: value, change_rate: rate, sampled_at: now_ms})
+        actor_state = %{actor_state | attributes: attributes, active_course: nil, active_course_completed?: true,
+          targets: Map.delete(actor_state.targets, target_name), target_change_rates: Map.delete(actor_state.target_change_rates, target_name), target_sampled_at: now_ms}
+        socket = update_actor_state(socket, actor_name, actor_state)
+        socket = if publish?, do: publish_actor_snapshots(socket, %{actor_name => actor_state}, now_ms), else: update_actor_assign(socket, %{actor_name => actor_state}, now_ms)
+        {:ok, schedule_actor_tick(socket)}
+      else
       contribution_key = {control_name, actor_name, kind, target_name}
 
       contributions =
@@ -765,6 +777,7 @@ defmodule LushView.ActorRuntime do
               else: update_actor_assign(socket, %{actor_name => actor_state}, now_ms)
 
           {:ok, schedule_actor_tick(socket)}
+      end
       end
     else
       {:error, reason} -> {:error, reason, socket}
@@ -814,6 +827,12 @@ defmodule LushView.ActorRuntime do
           {:ok, %{kind: :vector, name: vector_name, members: members, fractions: fractions}}
         end
     end
+  end
+
+  defp normalize_control_input(actor_state, :attribute, attribute, {:delta, delta}) do
+    if Map.has_key?(actor_state.attributes, attribute) and finite_number?(delta),
+      do: {:ok, %{kind: :attribute_delta, name: attribute, delta: delta}},
+      else: {:error, :invalid_delta}
   end
 
   defp normalize_control_input(actor_state, :attribute, attribute, change_rate) do
@@ -1722,7 +1741,17 @@ defmodule LushView.ActorRuntime do
               input_value =
                 case kind do
                   :vector -> param(input, :fractions)
-                  :attribute -> param(input, :change_rate)
+                  :attribute ->
+                    cond do
+                      (Map.has_key?(input, "delta") or Map.has_key?(input, :delta)) and
+                          (Map.has_key?(input, "change_rate") or Map.has_key?(input, :change_rate)) ->
+                        {:delta, nil}
+
+                      Map.has_key?(input, "delta") or Map.has_key?(input, :delta) ->
+                        {:delta, param(input, :delta)}
+
+                      true -> param(input, :change_rate)
+                    end
                   _ -> nil
                 end
 

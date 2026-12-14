@@ -25,6 +25,25 @@ function bindingRoot(elements) {
 }
 
 {
+  let frame
+  globalThis.requestAnimationFrame = callback => { frame = callback; return 1 }
+  globalThis.cancelAnimationFrame = () => { frame = null }
+  const position = {x: 0, y: 1.65, z: 0}
+  const target = boundElement("pilot", {x: {component: "position", axis: "x"}})
+  target.getAttribute = name => name === "position" ? position : target.attrs.get(name) ?? null
+  target.setAttribute = (name, axis, value) => { if (name === "position") position[axis] = value }
+  const renderer = createActorRenderer({
+    root: bindingRoot([target]),
+    getActorState: (_actor, now) => ({values: {x: now / 1000}, changeRates: {x: 1}}),
+  })
+  renderer.render("pilot", 0)
+  assert.equal(typeof frame, "function", "moving component schedules a frame when initially unchanged")
+  frame(1000)
+  assert.deepEqual(position, {x: 1, y: 1.65, z: 0})
+  renderer.destroy()
+}
+
+{
   const source = boundElement("pilot", {x: "cx"}, {cx: "14.25"})
   const target = boundElement("pilot", {x: "cx"}, {cx: "12"})
   assert.equal(preserveActorAttributes(source, target), true)

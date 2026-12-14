@@ -33,12 +33,16 @@ function actionControl(event, root) {
 export function createLushActorHook({
   actorAdapter: providedActorAdapter,
   onActorState,
-  beforeInput,
   actorSnapThreshold,
   actorReportIntervalMs = 0,
+  beforeInput,
+  keyboardRefreshIntervalMs = null,
 }) {
   if (beforeInput !== undefined && typeof beforeInput !== "function") {
     throw new TypeError("beforeInput must be a function")
+  }
+  if (keyboardRefreshIntervalMs !== null && (!Number.isFinite(keyboardRefreshIntervalMs) || keyboardRefreshIntervalMs <= 0)) {
+    throw new TypeError("keyboardRefreshIntervalMs must be a positive finite number")
   }
   return {
     mounted() {
@@ -96,7 +100,9 @@ export function createLushActorHook({
       const controlInputIndices = new Map()
       const pointerServerIndices = new Map()
       let unregisterControlHandlers = null
-      const keyboardControlName = root.getAttribute?.("data-lush-control")
+      const keyboardControlNames = (root.getAttribute?.("data-lush-control") || "").trim().split(/\s+/).filter(Boolean)
+      const keyboardControlName = keyboardControlNames.length > 0
+      let keyboardRefreshTimer = null
       const keyboardTarget = globalThis.document?.addEventListener ? globalThis.document : root
 
       function receiveActorSnapshot(snapshot) {
@@ -280,8 +286,10 @@ export function createLushActorHook({
         if (!keyboardControlName) return []
         const entries = []
         for (const actor of actorAdapter.listActors()) {
-          const control = actorAdapter.getControls(actor)?.[keyboardControlName]
-          if (control?.type === "keyboard") entries.push({actor, control})
+          for (const name of keyboardControlNames) {
+            const control = actorAdapter.getControls(actor)?.[name]
+            if (control?.type === "keyboard") entries.push({actor, control, name})
+          }
         }
         return entries
       }
@@ -377,9 +385,9 @@ export function createLushActorHook({
       }
 
       function sendKeyboardState({resume = false, waitForFreshPress = false, onlyActor = null} = {}) {
-        for (const {actor, control} of controlEntries()) {
+        for (const {actor, control, name} of controlEntries()) {
           if (onlyActor && actor !== onlyActor) continue
-          const availabilityKey = `${actor}:${keyboardControlName}`
+          const availabilityKey = `${actor}:${name}`
           if (control.enabled === false) continue
           let blocked = blockedHeldKeys.get(availabilityKey) || new Set()
           if (waitForFreshPress) {
@@ -397,11 +405,11 @@ export function createLushActorHook({
             if (input.kind === "vector") {
               const fractions = vectorFractions(actor, input.name, control, activeButtonIdentities(), blocked)
               if (!fractions) continue
-              reportControlInput(actor, keyboardControlName, {kind: "vector", name: input.name, fractions})
+              reportControlInput(actor, name, {kind: "vector", name: input.name, fractions})
             } else if (input.kind === "attribute") {
               const change_rate = scalarRate(actor, input.name, control, activeButtonIdentities(), blocked)
               if (change_rate === null) continue
-              reportControlInput(actor, keyboardControlName, {kind: "attribute", name: input.name, change_rate})
+              reportControlInput(actor, name, {kind: "attribute", name: input.name, change_rate})
             }
           }
         }
@@ -409,8 +417,8 @@ export function createLushActorHook({
 
       function updateKeyboardAvailability() {
         if (!keyboardControlName) return
-        for (const {actor, control} of controlEntries()) {
-          const key = `${actor}:${keyboardControlName}`
+        for (const {actor, control, name} of controlEntries()) {
+          const key = `${actor}:${name}`
           const enabled = control.enabled !== false
           const wasEnabled = controlAvailability.get(key)
           const bindings = JSON.stringify(buttonSetBindings(control))
@@ -436,6 +444,21 @@ export function createLushActorHook({
           buttonSetBindings(control).some(binding => identities.includes(binding.identity)))
       }
 
+      function updateKeyboardRefresh() {
+        const active = heldKeys.size > 0 || heldMouseButtons.size > 0
+        if (!active || keyboardRefreshIntervalMs === null) {
+          clearTimeout(keyboardRefreshTimer)
+          keyboardRefreshTimer = null
+        } else if (keyboardRefreshTimer === null) {
+          keyboardRefreshTimer = setTimeout(() => {
+            keyboardRefreshTimer = null
+            if (destroyed || (!heldKeys.size && !heldMouseButtons.size)) return
+            sendKeyboardState()
+            updateKeyboardRefresh()
+          }, keyboardRefreshIntervalMs)
+        }
+      }
+
       function onKeyDown(event) {
         if (!keyboardControlName || !keyboardEventKey(event)) return
         if (event.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "")) return
@@ -443,6 +466,7 @@ export function createLushActorHook({
         if (physicalKey === null || heldKeys.has(physicalKey)) return
         heldKeys.set(physicalKey, {key: event.key, code: event.code})
         sendKeyboardState()
+        updateKeyboardRefresh()
       }
 
       function onKeyUp(event) {
@@ -450,6 +474,7 @@ export function createLushActorHook({
         const physicalKey = keyboardPhysicalKey(event)
         const held = physicalKey === null ? null : heldKeys.get(physicalKey)
         heldKeys.delete(physicalKey)
+        updateKeyboardRefresh()
         const releasedIdentities = new Set([...keyboardIdentities(event), ...(held ? keyboardIdentities(held) : [])])
         for (const blocked of blockedHeldKeys.values()) {
           for (const identity of releasedIdentities) blocked.delete(identity)
@@ -475,6 +500,7 @@ export function createLushActorHook({
         if (!button || !mouseButtonIsBound(button) || heldMouseButtons.has(button)) return
         heldMouseButtons.add(button)
         sendKeyboardState()
+        updateKeyboardRefresh()
       }
 
       function onMouseUp(event) {
@@ -482,6 +508,7 @@ export function createLushActorHook({
         const button = canonicalMouseButton(event.button)
         if (!button || (!heldMouseButtons.has(button) && !mouseButtonIsBound(button))) return
         heldMouseButtons.delete(button)
+        updateKeyboardRefresh()
         for (const blocked of blockedHeldKeys.values()) blocked.delete(`mouse_button:${button}`)
         sendKeyboardState()
       }
@@ -489,6 +516,7 @@ export function createLushActorHook({
       function onWindowBlur() {
         heldKeys.clear()
         heldMouseButtons.clear()
+        updateKeyboardRefresh()
         for (const blocked of blockedHeldKeys.values()) blocked.clear()
         sendKeyboardState()
       }
@@ -782,6 +810,8 @@ export function createLushActorHook({
         clockSyncGeneration++
         clearTimeout(clockSyncTimer)
         clearTimeout(pointerFlushTimer)
+        clearTimeout(keyboardRefreshTimer)
+        keyboardRefreshTimer = null
         pointerFlushTimer = null
         pendingPointerControls.clear()
         if (actorSnapshotRef) hook.removeHandleEvent?.(actorSnapshotRef)

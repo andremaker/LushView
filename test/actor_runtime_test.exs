@@ -4,6 +4,18 @@ defmodule LushView.ActorRuntimeTest do
   alias LushView.ActorRuntime
   alias LushView.ActionCourse
 
+  test "attribute delta control applies once and respects boundaries" do
+    socket = controlled_actor_socket(%{yaw: %{value: 10, boundaries: {-90, 90}}}, [],
+      look: [type: :custom, inputs: [{:pilot, :attribute, :yaw}]])
+    now = socket.private.lush_view.actors.pilot.attributes.yaw.sampled_at
+
+    assert {:ok, socket} = ActorRuntime.apply_control_input(socket, :look, {:pilot, :attribute, :yaw}, {:delta, 7}, now)
+    assert socket.private.lush_view.actors.pilot.attributes.yaw.value == 17
+    assert {:ok, socket} = ActorRuntime.apply_control_input(socket, :look, {:pilot, :attribute, :yaw}, {:delta, 100}, now)
+    assert socket.private.lush_view.actors.pilot.attributes.yaw.value == 90
+    assert {:error, :invalid_delta, _} = ActorRuntime.apply_control_input(socket, :look, {:pilot, :attribute, :yaw}, {:delta, "bad"}, now)
+  end
+
   test "named scalar samples match the shared browser fixture" do
     fixture =
       "test/fixtures/attribute_runtime_parity.json"

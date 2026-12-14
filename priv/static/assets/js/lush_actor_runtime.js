@@ -657,7 +657,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
         }
       : snapshot.course ?? null
     const thresholdValue = threshold ?? thresholdForActor?.(actor, snapshot) ??
-      reconciliationThresholds(snapshot, reconciliation, entry?.changeRateBases)
+      reconciliationThresholds(snapshot, reconciliation, entry?.changeRateBases, entry?.vectors)
     const usesClientReconciliation = clientReconciliationPolicy(reconciliation)
     const usesClientResponsivePolicy = clientResponsivePolicy(reconciliation)
 
@@ -815,6 +815,19 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     const configured = entry?.controls?.[control]
     if (!entry || !configured || configured.enabled === false || !validInputBinding(configured, actor, input)) {
       return {accepted: false, state: entry?.runtime.sample(nowMs) ?? null}
+    }
+
+    if (input.kind === "attribute" && Object.hasOwn(input, "delta")) {
+      if (Object.hasOwn(input, "change_rate")) throw new TypeError("input cannot include both delta and change_rate")
+      const delta = finiteScalar(input.delta, "input.delta")
+      const previous = entry.runtime.sample(nowMs)
+      const displacement = Object.fromEntries(entry.attributes.map(name => [name, name === input.name ? delta : 0]))
+      entry.runtime.applyDisplacement(displacement, nowMs)
+      const state = entry.runtime.setChangeRates(previous.changeRates, nowMs)
+      entry.courseId = null
+      entry.courseOrigin = null
+      if (typeof onState === "function") onState(actor, state, {accepted: true, control, input})
+      return {accepted: true, state}
     }
 
     const key = `${input.kind}:${input.name}`
@@ -1174,7 +1187,7 @@ function validateThresholds(threshold, vectors) {
   }
 }
 
-function reconciliationThresholds(snapshot, reconciliation, configuredBases = {}) {
+function reconciliationThresholds(snapshot, reconciliation, configuredBases = {}, configuredVectors = {}) {
   const config = reconciliation && typeof reconciliation === "object" ? reconciliation : {}
   const explicit = config.snap_threshold ?? config.snapThreshold ?? config.threshold ?? snapshot.snap_threshold
   if (explicit !== undefined) {
@@ -1189,7 +1202,7 @@ function reconciliationThresholds(snapshot, reconciliation, configuredBases = {}
   }
 
   const values = finiteRecord(snapshot.values, "actor snapshot values")
-  const vectors = vectorRecord(snapshot.vectors ?? {}, values)
+  const vectors = vectorRecord(snapshot.vectors ?? configuredVectors, values)
   const bases = optionalFiniteRecord(snapshot.change_rate_bases ?? configuredBases, "change_rate_bases")
   const thresholds = []
   for (const [vector, members] of Object.entries(vectors)) {

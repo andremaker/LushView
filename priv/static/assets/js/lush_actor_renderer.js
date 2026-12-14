@@ -57,9 +57,10 @@ export function createActorRenderer({root, getActorState} = {}) {
           const current = element.getAttribute(component)
           if (current === null) continue
           const currentValue = typeof current === "object" ? current[axis] : undefined
-          if (currentValue === value) continue
-          // A-Frame's component-aware setter preserves the other transform axes.
-          element.setAttribute(component, axis, value)
+          if (currentValue !== value) {
+            // A-Frame's component-aware setter preserves the other transform axes.
+            element.setAttribute(component, axis, value)
+          }
         }
 
         const rate = state.changeRates?.[actorAttribute]

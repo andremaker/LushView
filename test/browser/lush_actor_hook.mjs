@@ -899,3 +899,34 @@ console.log("Lush actor hook, actor snapshots, and cleanup checks passed")
     else globalThis.window = originalWindow
   }
 }
+
+{
+  const root = rootWith(element("control"), element("target"))
+  root.setAttribute("data-lush-control", "steering drive")
+  const events = new Map(), pushed = [], timers = captureTimeouts()
+  const hook = {el: root, handleEvent(name, callback) { events.set(name, callback); return name },
+    removeHandleEvent(name) { events.delete(name) },
+    pushEvent(name, payload, callback) { pushed.push({name, payload}); callback?.({accepted: true}) }}
+  const calls = []
+  const lifecycle = createLushActorHook({keyboardRefreshIntervalMs: 50,
+    beforeInput({control, value}) { calls.push(control); return value }})
+  try {
+    lifecycle.mounted.call(hook)
+    events.get("lush:actor_snapshot")({actor: "car", sampled_at_ms: 1,
+      values: {x: 0, y: 0, angle: 0}, change_rates: {x: 0, y: 0, angle: 0},
+      change_rate_bases: {x: 100, y: 100, angle: 90}, boundaries: {}, vectors: {direction: ["x", "y"]},
+      controls: {
+        steering: {type: "keyboard", enabled: true, button_set: [{key: "a", amount: -1}], inputs: [{actor: "car", kind: "attribute", name: "angle"}]},
+        drive: {type: "keyboard", enabled: true, button_set: [{key: "w", dimension: "y", amount: -1}], inputs: [{actor: "car", kind: "vector", name: "direction"}]},
+      }, reconciliation: "client_responsive"})
+    root.key("keydown", {key: "w", target: root})
+    assert.deepEqual(calls, ["steering", "drive"])
+    calls.length = 0
+    timers.runNext(50)
+    assert.deepEqual(calls, ["steering", "drive"], "held inputs are refreshed")
+    root.key("keyup", {key: "w", target: root})
+    calls.length = 0
+    for (const timer of timers.scheduled.filter(t => !t.canceled && t.delay === 50)) { timer.canceled = true; timer.callback() }
+    assert.deepEqual(calls, [], "release stops refresh")
+  } finally { lifecycle.destroyed.call(hook); timers.restore() }
+}
