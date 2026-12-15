@@ -1,8 +1,14 @@
 # LushView
 
-**Smooth browser-driven animation, synchronized with Phoenix LiveView.**
+**Declarative, latency-aware state synchronization for Phoenix LiveView.**
 
-LushView lets a LiveView application describe changing values for elements continuously in the browser. It handles local control, browser-side action courses, and synchronization with the server under a reconciliation policy you choose. The same model can drive position, size, opacity, color, or other values; your component decides what each value means visually.
+LushView extends LiveView with a distributed runtime for continuously evolving state. Instead of repeatedly transmitting changing values, applications can declare how those values evolve over time, allowing the server and browser to execute the same behavioral model independently.
+
+LushView handles local prediction, extrapolation, action sequences, input processing and configurable state reconciliation, without requiring developers to maintain separate simulation logic on the frontend and backend.
+
+Its renderer-independent architecture supports native HTML, SVG, 3D scenes and custom rendering engines while preserving LiveView as the application development model.
+
+The goal is to bring the responsiveness and synchronization techniques of multiplayer game engines to general-purpose server-driven web applications.
 
 ## ⚠️ WARNING: Experimental development phase
 
