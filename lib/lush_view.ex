@@ -8,6 +8,12 @@ defmodule LushView do
 
   import Phoenix.Component, only: [assign: 3]
 
+  @doc "Compiles HEEx with automatic actor binding inference."
+  defmacro sigil_L({:<<>>, meta, [source]}, []) when is_binary(source) do
+    LushView.Template.compile(source, meta, __CALLER__)
+  end
+
+
   alias LushView.Actor
   alias LushView.ActorRuntime
 
