@@ -106,6 +106,8 @@ export function createLushActorHook({
       let actorTickIntervalMs = 100
       let pointerFlushTimer = null
       const lastActorReports = new Map()
+      const lastReportedLogicalInputs = new Map()
+      const pendingLogicalInputReports = new Map()
       const heldKeys = new Map()
       const heldMouseButtons = new Set()
       const activeLogicalInputs = new Map()
@@ -213,7 +215,7 @@ export function createLushActorHook({
         updateKeyboardAvailability()
       }
 
-      function reportActorSample(actor) {
+      function reportActorSample(actor, logicalInputReport = null) {
         if (destroyed || typeof pushEvent !== "function") return false
         const now = performance.now()
         const state = actorAdapter.reportSample?.(actor, now) || actorAdapter.getState(actor, now)
@@ -227,6 +229,10 @@ export function createLushActorHook({
           values: state.values,
           change_rates: state.changeRates,
         }
+        if (logicalInputReport) {
+          payload.control = logicalInputReport.control
+          payload.input = logicalInputReport.logicalInput
+        }
         if (estimatedServerMinusClientMs !== null) {
           payload.position_server_timestamp_ms = now + estimatedServerMinusClientMs
         } else {
@@ -236,6 +242,10 @@ export function createLushActorHook({
         try {
           pushEvent("lush:actor_sample", payload)
           lastActorReports.set(actor, now)
+          if (logicalInputReport) {
+            lastReportedLogicalInputs.set(logicalInputReport.key, copyLogicalInput(logicalInputReport.logicalInput))
+            pendingLogicalInputReports.delete(logicalInputReport.key)
+          }
           return true
         } catch (_error) {
           return false
@@ -247,10 +257,10 @@ export function createLushActorHook({
         control,
         logicalInput,
         actor = null,
-        {phase = "change", report = true, render = true, nowMs} = {},
+        {phase = "change", report = true, reportFrameChanges = true, render = true, nowMs} = {},
       ) {
         if (destroyed) return false
-        const commandLogicalInput = type === "logicalInput" && phase !== "frame"
+        const commandLogicalInput = type === "logicalInput"
           ? {...logicalInput, ...(logicalInput?.fractions ? {fractions: {...logicalInput.fractions}} : {})}
           : null
         if (beforeLogicalInput) {
@@ -264,12 +274,29 @@ export function createLushActorHook({
           }
         }
         if (type === "logicalInput") {
+          const reportKey = commandLogicalInput &&
+            `${actor}:${control}:${commandLogicalInput.kind}:${commandLogicalInput.name}`
+          const changedFrameInput = phase === "frame" && reportFrameChanges && reportKey &&
+            !sameLogicalInput(lastReportedLogicalInputs.get(reportKey), logicalInput)
           const accepted = applyLogicalInput(actor, control, logicalInput, {report, render, nowMs})
           const isOneShotDelta = commandLogicalInput?.kind === "attribute" &&
             Object.hasOwn(commandLogicalInput, "delta")
+          if (accepted && report && reportKey) {
+            lastReportedLogicalInputs.set(reportKey, copyLogicalInput(logicalInput))
+            pendingLogicalInputReports.delete(reportKey)
+          } else if (accepted && phase === "frame" && reportFrameChanges && reportKey) {
+            if (changedFrameInput) {
+              pendingLogicalInputReports.set(reportKey, {
+                key: reportKey, actor, control, logicalInput: copyLogicalInput(logicalInput),
+              })
+              schedulePointerFlush()
+            } else {
+              pendingLogicalInputReports.delete(reportKey)
+            }
+          }
           if (accepted && commandLogicalInput && !isOneShotDelta) {
             activeLogicalInputs.set(`${actor}:${control}:${commandLogicalInput.kind}:${commandLogicalInput.name}`, {
-              actor, control, logicalInput: commandLogicalInput,
+              actor, control, logicalInput: commandLogicalInput, reportFrameChanges,
             })
           }
           return accepted
@@ -277,6 +304,30 @@ export function createLushActorHook({
         if (type === "pointer") return applyPointerControl(control, logicalInput)
         if (type === "trigger") return applyTriggerControl(control)
         return false
+      }
+
+      function copyLogicalInput(logicalInput) {
+        if (!logicalInput || typeof logicalInput !== "object") return logicalInput
+        if (Array.isArray(logicalInput)) {
+          return logicalInput.map(value => copyLogicalInput(value))
+        }
+        return Object.fromEntries(Object.entries(logicalInput).map(([key, value]) => [
+          key,
+          copyLogicalInput(value),
+        ]))
+      }
+
+      function sameLogicalInput(left, right) {
+        if (Object.is(left, right)) return true
+        if (!left || !right || typeof left !== "object" || typeof right !== "object") return false
+        if (Array.isArray(left) || Array.isArray(right)) {
+          return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&
+            left.every((value, index) => sameLogicalInput(value, right[index]))
+        }
+        const leftKeys = Object.keys(left).sort()
+        const rightKeys = Object.keys(right).sort()
+        return leftKeys.length === rightKeys.length && leftKeys.every((key, index) =>
+          key === rightKeys[index] && sameLogicalInput(left[key], right[key]))
       }
 
       function reportLogicalInput(actor, control, logicalInput) {
@@ -317,6 +368,7 @@ export function createLushActorHook({
           }
           const applied = dispatchLogicalInput("logicalInput", command.control, command.logicalInput, command.actor, {
             report: command.report !== false,
+            reportFrameChanges: command.report !== false,
           })
           if (applied && command.report === false) {
             pendingPhysicalActorReports.add(command.actor)
@@ -500,7 +552,7 @@ export function createLushActorHook({
 
       function refreshActiveLogicalInputs(nowMs) {
         if (destroyed) return
-        for (const {actor, control, logicalInput} of activeLogicalInputs.values()) {
+        for (const {actor, control, logicalInput, reportFrameChanges} of activeLogicalInputs.values()) {
           const configured = actorAdapter.getControls(actor)?.[control]
           if (!configured || configured.enabled === false) continue
           const active = logicalInput.kind === "vector"
@@ -508,7 +560,7 @@ export function createLushActorHook({
             : logicalInput.kind === "attribute" && Number.isFinite(logicalInput.change_rate) && logicalInput.change_rate !== 0
           if (active) {
             dispatchLogicalInput("logicalInput", control, logicalInput, actor,
-              {phase: "frame", report: false, render: false, nowMs})
+              {phase: "frame", report: false, reportFrameChanges, render: false, nowMs})
           }
         }
       }
@@ -658,7 +710,8 @@ export function createLushActorHook({
 
       function schedulePointerFlush() {
         if (destroyed || pointerFlushTimer !== null ||
-            pendingPointerControls.size === 0 && pendingPhysicalActorReports.size === 0) return
+            pendingPointerControls.size === 0 && pendingPhysicalActorReports.size === 0 &&
+            pendingLogicalInputReports.size === 0) return
         pointerFlushTimer = setTimeout(flushPointerControls, actorTickIntervalMs)
       }
 
@@ -674,7 +727,13 @@ export function createLushActorHook({
             ...event.movement,
           }, name, event.index)
         }
-        for (const actor of pendingPhysicalActorReports) reportActorSample(actor)
+        const reportedActors = new Set()
+        for (const inputReport of pendingLogicalInputReports.values()) {
+          if (reportActorSample(inputReport.actor, inputReport)) reportedActors.add(inputReport.actor)
+        }
+        for (const actor of pendingPhysicalActorReports) {
+          if (!reportedActors.has(actor)) reportActorSample(actor)
+        }
         pendingPhysicalActorReports.clear()
         schedulePointerFlush()
       }
@@ -914,6 +973,9 @@ export function createLushActorHook({
         pointerFlushTimer = null
         pendingPointerControls.clear()
         pendingPhysicalActorReports.clear()
+        pendingLogicalInputReports.clear()
+        activeLogicalInputs.clear()
+        lastReportedLogicalInputs.clear()
         if (actorSnapshotRef) hook.removeHandleEvent?.(actorSnapshotRef)
         actorSnapshotRef = null
         actorRenderer.destroy()

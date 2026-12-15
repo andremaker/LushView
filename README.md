@@ -279,7 +279,10 @@ continue, a modified logical input to change it, or `false` to reject it.
 `source` identifies the logical-input, pointer, or trigger operation; a trigger
 has a `null` logical input. `phase` is `"change"` for an update and `"frame"`
 when Lush reapplies the latest nonzero logical input from its animation-frame
-loop. Frame callbacks update local actor state without sending a LiveView event.
+loop. Frame callbacks update local actor state. If interception changes the
+logical input from the last value reported to LiveView, Lush queues the new
+value for its next scheduled client update; unchanged values are not resent on
+each frame.
 Logical inputs remain active until replaced, usually by a zero vector or zero
 rate. Physical keyboard and mouse events update that logical-input state;
 pointer coordinates may be batched before they are sent to the server.

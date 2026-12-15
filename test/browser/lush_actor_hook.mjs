@@ -957,9 +957,29 @@ console.log("Lush actor hook, actor snapshots, and cleanup checks passed")
     assert.equal(typeof heldFrame, "function", "a moving actor schedules its next animation frame")
     heldFrame(now)
     assert.deepEqual(calls, [{control: "drive", phase: "frame"}], "the RAF synchronously refreshes active held commands")
-    assert.equal(pushed.length, reportsBeforeFrame, "per-frame input refresh stays local and does not push LiveView events")
+    assert.equal(pushed.length, reportsBeforeFrame,
+      "a changed intercepted input waits for the next scheduled client update")
     assert.deepEqual(actorStates.at(-1).changeRates, {x: 100, y: 0, angle: 0},
       "the frame callback reapplies its transformed command to local actor state")
+    const reportsBeforeUnchangedFrame = pushed.length
+    const unchangedFrame = frameCallback
+    frameCallback = null
+    unchangedFrame(now + 16)
+    assert.equal(pushed.length, reportsBeforeUnchangedFrame,
+      "repeated unchanged values do not send immediate events")
+    now += 100
+    timers.runNext(100)
+    const frameReports = pushed.slice(reportsBeforeFrame).filter(event => event.name === "lush:actor_sample")
+    assert.equal(frameReports.length, 1,
+      "the next scheduled client update reports a held input whose intercepted logical value changed")
+    assert.deepEqual(frameReports[0].payload.input.fractions, {x: 1, y: 0},
+      "the report contains the intercepted logical value")
+    const reportsAfterChange = pushed.length
+    const postReportFrame = frameCallback
+    frameCallback = null
+    postReportFrame(now + 16)
+    assert.equal(pushed.length, reportsAfterChange,
+      "unchanged intercepted values are not reported again on every frame")
     root.key("keyup", {key: "w", target: root})
     calls.length = 0
     const releaseFrame = frameCallback
