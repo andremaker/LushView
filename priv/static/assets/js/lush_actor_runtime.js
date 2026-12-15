@@ -369,6 +369,9 @@ export function createActorRuntime({
     course,
     baseRates = {},
     boundaries = attributeBounds,
+    actor,
+    beforeClientCorrection,
+    afterClientCorrection,
   } = {}) {
     if (!serverSample || typeof serverSample !== "object" || Array.isArray(serverSample)) {
       throw new TypeError("serverSample must be a map")
@@ -442,7 +445,27 @@ export function createActorRuntime({
     } else {
       Object.keys(currentValues).forEach(attribute => snappedAttributes.add(attribute))
     }
-    const vectorActions = Object.fromEntries(vectorActionEntries)
+    let vectorActions = Object.fromEntries(vectorActionEntries)
+    let correction = thresholdSnappedAttributes.size > 0 ? {
+      actor,
+      effect: "snap",
+      attributes: [...thresholdSnappedAttributes],
+      before: reconciliationState,
+      after: incomingValues,
+      threshold,
+      elapsedMs: serverSampleAgeMs,
+      vectorActions,
+      serverSample,
+    } : null
+    if (correction && beforeClientCorrection?.(correction) === false) {
+      for (const attribute of thresholdSnappedAttributes) snappedAttributes.delete(attribute)
+      thresholdSnappedAttributes.clear()
+      for (const [, action] of vectorActionEntries) {
+        if (action.action === "snap") action.action = "deferred"
+      }
+      vectorActions = Object.fromEntries(vectorActionEntries)
+      correction = null
+    }
 
     const reconciledValues = Object.fromEntries(Object.entries(reconciliationState.values).map(([attribute, value]) => {
       if (thresholdSnappedAttributes.has(attribute)) return [attribute, incomingValues[attribute]]
@@ -506,6 +529,7 @@ export function createActorRuntime({
       lastRecoverySnapSampleAtMs = Math.max(lastRecoverySnapSampleAtMs ?? -Infinity, serverSample.sampled_at_ms)
     }
     clientState = snapshot()
+    if (correction) afterClientCorrection?.({...correction, after: clientState})
 
     localSampledAtMs = clientNowMs
     lastServerSampleAtMs = serverSample.sampled_at_ms
@@ -612,6 +636,8 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     clientNowMs = performance.now(),
     serverMinusClientMs = null,
     threshold,
+    beforeClientCorrection,
+    afterClientCorrection,
   } = {}) {
     if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {
       throw new TypeError("actor snapshot must be a map")
@@ -703,6 +729,9 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       courseStartedAtIsServerTime: !serverWonFurthestProgress || serverMinusClientMs !== null,
       baseRates: optionalFiniteRecord(snapshot.change_rate_bases ?? activeEntry.changeRateBases, "change_rate_bases"),
       boundaries: snapshot.boundaries ?? {},
+      actor,
+      beforeClientCorrection,
+      afterClientCorrection,
     })
     activeEntry.reconciliation = reconciliation
 

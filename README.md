@@ -53,6 +53,16 @@ The existing `onBindingUpdate` callback remains supported as an alias for
 observing completed default writes. Unchanged values do not invoke callbacks.
 These callbacks are separate from LiveView's `updated()` lifecycle callback.
 
+`beforeClientCorrection` and `afterClientCorrection` run immediately before and
+after Lush applies a client-side threshold correction. Both receive the actor,
+the `effect` (currently `"snap"`), changed `attributes`, and the `before` and
+`after` states, along with the resolved `threshold`, `elapsedMs` (estimated age
+of the server sample when applied), `vectorActions`, and source `serverSample`.
+Return `false` from `beforeClientCorrection` to defer that correction for the
+current snapshot; later snapshots are still reconciled under the configured
+policy. A deferred snap is reported as `"deferred"` in `vectorActions`, and
+`afterClientCorrection` is not called for it.
+
 Attach the actor runtime to a LiveView and declare an actor. This example moves `x` between two pixel positions in a repeating action course:
 
 ```elixir

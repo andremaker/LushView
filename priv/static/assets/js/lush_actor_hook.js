@@ -40,12 +40,20 @@ export function createLushActorHook({
   actorReportIntervalMs = 0,
   beforeLogicalInput,
   mapPhysicalInput,
+  beforeClientCorrection,
+  afterClientCorrection,
 } = {}) {
   if (beforeLogicalInput !== undefined && typeof beforeLogicalInput !== "function") {
     throw new TypeError("beforeLogicalInput must be a function")
   }
   if (mapPhysicalInput !== undefined && typeof mapPhysicalInput !== "function") {
     throw new TypeError("mapPhysicalInput must be a function")
+  }
+  if (beforeClientCorrection !== undefined && typeof beforeClientCorrection !== "function") {
+    throw new TypeError("beforeClientCorrection must be a function")
+  }
+  if (afterClientCorrection !== undefined && typeof afterClientCorrection !== "function") {
+    throw new TypeError("afterClientCorrection must be a function")
   }
   return {
     mounted() {
@@ -151,6 +159,8 @@ export function createLushActorHook({
         const result = actorAdapter.receiveSnapshot(snapshot, {
           clientNowMs,
           serverMinusClientMs: estimatedServerMinusClientMs,
+          beforeClientCorrection: correction => beforeClientCorrection?.({...correction, root}),
+          afterClientCorrection: correction => afterClientCorrection?.({...correction, root}),
           ...(actorSnapThreshold === undefined ? {} : {threshold: actorSnapThreshold}),
         })
 

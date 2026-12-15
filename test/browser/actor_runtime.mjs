@@ -241,6 +241,83 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
 }
 
 {
+  const adapter = createActorAdapter()
+  adapter.attachActor("corrected-actor", {
+    values: {x: 80},
+    changeRates: {x: 0},
+    boundaries: {x: [0, 200]},
+    vectors: {motion: ["x"]},
+    reconciliation: "client_responsive",
+  })
+  const phases = []
+  const result = adapter.receiveSnapshot({
+    actor: "corrected-actor",
+    sampled_at_ms: 0,
+    values: {x: 0},
+    change_rates: {x: 0},
+    vectors: {motion: ["x"]},
+    reconciliation: "client_responsive",
+  }, {
+    clientNowMs: 100,
+    serverMinusClientMs: 0,
+    threshold: 1,
+    beforeClientCorrection(correction) {
+      phases.push({phase: "before", ...correction})
+      assert.equal(adapter.getState("corrected-actor", 100).values.x, 80,
+        "beforeClientCorrection runs before the client state is changed")
+    },
+    afterClientCorrection(correction) {
+      phases.push({phase: "after", ...correction})
+      assert.equal(adapter.getState("corrected-actor", 100).values.x, 0,
+        "afterClientCorrection runs after the client state is changed")
+    },
+  })
+
+  assert.equal(result.accepted, true)
+  assert.deepEqual(phases.map(({phase}) => phase), ["before", "after"])
+  assert.equal(phases[0].effect, "snap")
+  assert.deepEqual(phases[0].attributes, ["x"])
+  assert.equal(phases[0].threshold, 1)
+  assert.equal(phases[0].elapsedMs, 100)
+  assert.equal(phases[0].before.values.x, 80)
+  assert.equal(phases[1].after.values.x, 0)
+}
+
+{
+  const adapter = createActorAdapter()
+  adapter.attachActor("deferred-actor", {
+    values: {x: 80}, changeRates: {x: 0}, boundaries: {x: [0, 200]},
+    vectors: {motion: ["x"]}, reconciliation: "client_responsive",
+  })
+  let beforeCalls = 0
+  let afterCalls = 0
+  const makeSnapshot = sampledAt => ({
+    actor: "deferred-actor", sampled_at_ms: sampledAt,
+    values: {x: 0}, change_rates: {x: 0}, vectors: {motion: ["x"]},
+    reconciliation: "client_responsive",
+  })
+  const deferred = adapter.receiveSnapshot(makeSnapshot(0), {
+    clientNowMs: 100, serverMinusClientMs: 0, threshold: 1,
+    beforeClientCorrection() { beforeCalls += 1; return false },
+    afterClientCorrection() { afterCalls += 1 },
+  })
+  assert.equal(deferred.vectorActions.motion.action, "deferred")
+  assert.equal(adapter.getState("deferred-actor", 100).values.x, 80,
+    "a false beforeClientCorrection result preserves the client state")
+  assert.equal(afterCalls, 0, "deferred corrections do not call afterClientCorrection")
+
+  const applied = adapter.receiveSnapshot(makeSnapshot(1), {
+    clientNowMs: 101, serverMinusClientMs: 0, threshold: 1,
+    beforeClientCorrection() { beforeCalls += 1 },
+    afterClientCorrection() { afterCalls += 1 },
+  })
+  assert.equal(applied.vectorActions.motion.action, "snap",
+    "a later snapshot is reconciled under the configured policy")
+  assert.equal(beforeCalls, 2)
+  assert.equal(afterCalls, 1)
+}
+
+{
   const runtime = createActorRuntime({
     values: {x: 120},
     changeRates: {x: 0},
