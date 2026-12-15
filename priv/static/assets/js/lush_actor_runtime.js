@@ -820,10 +820,13 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     if (input.kind === "attribute" && Object.hasOwn(input, "delta")) {
       if (Object.hasOwn(input, "change_rate")) throw new TypeError("input cannot include both delta and change_rate")
       const delta = finiteScalar(input.delta, "input.delta")
-      const previous = entry.runtime.sample(nowMs)
+      const key = `attribute:${input.name}`
+      const contributors = entry.contributions.get(key)
+      contributors?.delete(control)
+      if (contributors?.size === 0) entry.contributions.delete(key)
       const displacement = Object.fromEntries(entry.attributes.map(name => [name, name === input.name ? delta : 0]))
       entry.runtime.applyDisplacement(displacement, nowMs)
-      const state = entry.runtime.setChangeRates(previous.changeRates, nowMs)
+      const state = entry.runtime.setChangeRates(effectiveRates(entry), nowMs)
       entry.courseId = null
       entry.courseOrigin = null
       if (typeof onState === "function") onState(actor, state, {accepted: true, control, input})

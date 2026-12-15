@@ -39,9 +39,13 @@ export function createLushActorHook({
   actorSnapThreshold,
   actorReportIntervalMs = 0,
   beforeLogicalInput,
+  mapPhysicalInput,
 } = {}) {
   if (beforeLogicalInput !== undefined && typeof beforeLogicalInput !== "function") {
     throw new TypeError("beforeLogicalInput must be a function")
+  }
+  if (mapPhysicalInput !== undefined && typeof mapPhysicalInput !== "function") {
+    throw new TypeError("mapPhysicalInput must be a function")
   }
   return {
     mounted() {
@@ -102,6 +106,7 @@ export function createLushActorHook({
       const keyboardBindings = new Map()
       const pointerBaselines = new Map()
       const pendingPointerControls = new Map()
+      const pendingPhysicalActorReports = new Set()
       const controlInputIndices = new Map()
       const pointerServerIndices = new Map()
       let unregisterControlHandlers = null
@@ -250,7 +255,9 @@ export function createLushActorHook({
         }
         if (type === "logicalInput") {
           const accepted = applyLogicalInput(actor, control, logicalInput, {report, render, nowMs})
-          if (accepted && commandLogicalInput) {
+          const isOneShotDelta = commandLogicalInput?.kind === "attribute" &&
+            Object.hasOwn(commandLogicalInput, "delta")
+          if (accepted && commandLogicalInput && !isOneShotDelta) {
             activeLogicalInputs.set(`${actor}:${control}:${commandLogicalInput.kind}:${commandLogicalInput.name}`, {
               actor, control, logicalInput: commandLogicalInput,
             })
@@ -264,6 +271,50 @@ export function createLushActorHook({
 
       function reportLogicalInput(actor, control, logicalInput) {
         return dispatchLogicalInput("logicalInput", control, logicalInput, actor)
+      }
+
+      function mapAndDispatchPhysicalInput(event, kind, phase) {
+        if (!mapPhysicalInput) return false
+        const physicalInput = {
+          kind,
+          phase,
+          key: event.key,
+          code: event.code,
+          button: kind === "mouse_button" || kind === "mouse_click" ? canonicalMouseButton(event.button) : undefined,
+          movementX: event.movementX,
+          movementY: event.movementY,
+          buttons: event.buttons,
+          target: event.target,
+          event,
+        }
+        const result = mapPhysicalInput({
+          physicalInput,
+          root,
+          heldKeys: [...heldKeys.values()].map(key => ({...key})),
+          heldMouseButtons: [...heldMouseButtons],
+        })
+        if (result === null || result === undefined || result === false) return false
+        if (result && typeof result.then === "function") {
+          throw new TypeError("mapPhysicalInput must return synchronously")
+        }
+        const commands = Array.isArray(result) ? result : [result]
+        let accepted = false
+        for (const command of commands) {
+          if (!command || typeof command !== "object" ||
+              typeof command.control !== "string" || typeof command.actor !== "string" ||
+              !command.logicalInput || typeof command.logicalInput !== "object") {
+            throw new TypeError("mapPhysicalInput must return control, actor, and logicalInput commands or null")
+          }
+          const applied = dispatchLogicalInput("logicalInput", command.control, command.logicalInput, command.actor, {
+            report: command.report !== false,
+          })
+          if (applied && command.report === false) {
+            pendingPhysicalActorReports.add(command.actor)
+            schedulePointerFlush()
+          }
+          accepted = applied || accepted
+        }
+        return accepted
       }
 
       function applyLogicalInput(actor, control, logicalInput, {report = true, render = true, nowMs = performance.now()} = {}) {
@@ -444,7 +495,7 @@ export function createLushActorHook({
           if (!configured || configured.enabled === false) continue
           const active = logicalInput.kind === "vector"
             ? Object.values(logicalInput.fractions || {}).some(fraction => fraction !== 0)
-            : logicalInput.kind === "attribute" && logicalInput.change_rate !== 0
+            : logicalInput.kind === "attribute" && Number.isFinite(logicalInput.change_rate) && logicalInput.change_rate !== 0
           if (active) {
             dispatchLogicalInput("logicalInput", control, logicalInput, actor,
               {phase: "frame", report: false, render: false, nowMs})
@@ -457,7 +508,7 @@ export function createLushActorHook({
           const configured = actorAdapter.getControls(actor)?.[control]
           if (!configured || configured.enabled === false) continue
           if (logicalInput.kind === "vector" && Object.values(logicalInput.fractions || {}).some(fraction => fraction !== 0)) return true
-          if (logicalInput.kind === "attribute" && logicalInput.change_rate !== 0) return true
+          if (logicalInput.kind === "attribute" && Number.isFinite(logicalInput.change_rate) && logicalInput.change_rate !== 0) return true
         }
         return false
       }
@@ -492,24 +543,28 @@ export function createLushActorHook({
       }
 
       function onKeyDown(event) {
-        if (!keyboardControlName || !matchesKeyEvent(event)) return
         if (event.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "")) return
         const key = keyIdentity(event)
-        if (key === null || heldKeys.has(key)) return
-        heldKeys.set(key, {key: event.key, code: event.code})
-        updateLogicalInputsFromHeldState()
+        if (key !== null && !heldKeys.has(key) && (mapPhysicalInput || keyboardControlName && matchesKeyEvent(event))) {
+          heldKeys.set(key, {key: event.key, code: event.code})
+          if (keyboardControlName && matchesKeyEvent(event)) updateLogicalInputsFromHeldState()
+        }
+        mapAndDispatchPhysicalInput(event, "key", "press")
       }
 
       function onKeyUp(event) {
-        if (!keyboardControlName || !matchesKeyEvent(event)) return
         const key = keyIdentity(event)
         const held = key === null ? null : heldKeys.get(key)
-        if (key !== null) heldKeys.delete(key)
-        const releasedIdentities = new Set([...keyboardIdentities(event), ...(held ? keyboardIdentities(held) : [])])
-        for (const blocked of blockedHeldKeys.values()) {
-          for (const identity of releasedIdentities) blocked.delete(identity)
+        const handled = keyboardControlName && matchesKeyEvent(event)
+        if (key !== null && (mapPhysicalInput || handled)) heldKeys.delete(key)
+        if (handled) {
+          const releasedIdentities = new Set([...keyboardIdentities(event), ...(held ? keyboardIdentities(held) : [])])
+          for (const blocked of blockedHeldKeys.values()) {
+            for (const identity of releasedIdentities) blocked.delete(identity)
+          }
+          updateLogicalInputsFromHeldState()
         }
-        updateLogicalInputsFromHeldState()
+        mapAndDispatchPhysicalInput(event, "key", "release")
       }
 
       function canonicalMouseButton(button) {
@@ -525,20 +580,26 @@ export function createLushActorHook({
       }
 
       function onMouseDown(event) {
-        if (!keyboardControlName) return
         const button = canonicalMouseButton(event.button)
-        if (!button || !mouseButtonIsBound(button) || heldMouseButtons.has(button)) return
-        heldMouseButtons.add(button)
-        updateLogicalInputsFromHeldState()
+        const handled = keyboardControlName && button && mouseButtonIsBound(button)
+        if (button && !heldMouseButtons.has(button) && (mapPhysicalInput || handled)) heldMouseButtons.add(button)
+        if (handled) updateLogicalInputsFromHeldState()
+        mapAndDispatchPhysicalInput(event, "mouse_button", "press")
       }
 
       function onMouseUp(event) {
-        if (!keyboardControlName) return
         const button = canonicalMouseButton(event.button)
-        if (!button || (!heldMouseButtons.has(button) && !mouseButtonIsBound(button))) return
-        heldMouseButtons.delete(button)
-        for (const blocked of blockedHeldKeys.values()) blocked.delete(`mouse_button:${button}`)
-        updateLogicalInputsFromHeldState()
+        const handled = keyboardControlName && button && (heldMouseButtons.has(button) || mouseButtonIsBound(button))
+        if (button && (mapPhysicalInput || handled)) heldMouseButtons.delete(button)
+        if (handled) {
+          for (const blocked of blockedHeldKeys.values()) blocked.delete(`mouse_button:${button}`)
+          updateLogicalInputsFromHeldState()
+        }
+        mapAndDispatchPhysicalInput(event, "mouse_button", "release")
+      }
+
+      function onMouseMove(event) {
+        mapAndDispatchPhysicalInput(event, "pointer_move", "change")
       }
 
       function onWindowBlur() {
@@ -586,7 +647,8 @@ export function createLushActorHook({
       }
 
       function schedulePointerFlush() {
-        if (destroyed || pointerFlushTimer !== null || pendingPointerControls.size === 0) return
+        if (destroyed || pointerFlushTimer !== null ||
+            pendingPointerControls.size === 0 && pendingPhysicalActorReports.size === 0) return
         pointerFlushTimer = setTimeout(flushPointerControls, actorTickIntervalMs)
       }
 
@@ -602,6 +664,8 @@ export function createLushActorHook({
             ...event.movement,
           }, name, event.index)
         }
+        for (const actor of pendingPhysicalActorReports) reportActorSample(actor)
+        pendingPhysicalActorReports.clear()
         schedulePointerFlush()
       }
 
@@ -839,6 +903,7 @@ export function createLushActorHook({
         clearTimeout(pointerFlushTimer)
         pointerFlushTimer = null
         pendingPointerControls.clear()
+        pendingPhysicalActorReports.clear()
         if (actorSnapshotRef) hook.removeHandleEvent?.(actorSnapshotRef)
         actorSnapshotRef = null
         actorRenderer.destroy()
@@ -854,6 +919,7 @@ export function createLushActorHook({
         keyboardTarget.removeEventListener?.("keyup", onKeyUp)
         keyboardTarget.removeEventListener?.("mousedown", onMouseDown)
         keyboardTarget.removeEventListener?.("mouseup", onMouseUp)
+        keyboardTarget.removeEventListener?.("mousemove", onMouseMove)
         globalThis.window?.removeEventListener?.("blur", onWindowBlur)
         if (rootCleanups.get(root) === cleanup) rootCleanups.delete(root)
         lastActorReports.clear()
@@ -866,6 +932,7 @@ export function createLushActorHook({
       }
 
       function onClick(event) {
+        mapAndDispatchPhysicalInput(event, "mouse_click", "press")
         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
         const control = actionControl(event, root)
         if (!control) return
@@ -907,13 +974,14 @@ export function createLushActorHook({
           pointer: pointerControl,
         })
       }
-      if (keyboardControlName) {
+      if (keyboardControlName || mapPhysicalInput) {
         keyboardTarget.addEventListener?.("keydown", onKeyDown)
         keyboardTarget.addEventListener?.("keyup", onKeyUp)
         keyboardTarget.addEventListener?.("mousedown", onMouseDown)
         keyboardTarget.addEventListener?.("mouseup", onMouseUp)
+        if (mapPhysicalInput) keyboardTarget.addEventListener?.("mousemove", onMouseMove)
         globalThis.window?.addEventListener?.("blur", onWindowBlur)
-        updateKeyboardAvailability()
+        if (keyboardControlName) updateKeyboardAvailability()
       }
     },
 

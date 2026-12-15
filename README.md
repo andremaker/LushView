@@ -267,3 +267,27 @@ loop. Frame callbacks update local actor state without sending a LiveView event.
 Logical inputs remain active until replaced, usually by a zero vector or zero
 rate. Physical keyboard and mouse events update that logical-input state;
 pointer coordinates may be batched before they are sent to the server.
+
+For application-specific physical input mappings, pass `mapPhysicalInput`.
+Lush listens for key, mouse-button, click, and mouse-move events and calls the mapper
+with `physicalInput`, `root`, and snapshots of `heldKeys` and
+`heldMouseButtons`. Return `null` to ignore the event, or one command (or an
+array of commands) with `control`, `actor`, and `logicalInput`. Lush dispatches
+each returned command through the same logical-input pipeline:
+
+```js
+createLushActorHook({
+  mapPhysicalInput({physicalInput, root, heldMouseButtons}) {
+    if (physicalInput.kind !== "pointer_move" || !heldMouseButtons.includes("right")) return null
+    return {
+      control: "camera_yaw",
+      actor: "camera",
+      logicalInput: {kind: "attribute", name: "yaw", delta: physicalInput.movementX * 0.12},
+    }
+  },
+})
+```
+
+The callback must be synchronous. `physicalInput` includes `kind`, `phase`,
+button/key fields where relevant, `movementX`, `movementY`, `buttons`, `target`,
+and the original DOM `event`.

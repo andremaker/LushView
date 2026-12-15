@@ -19,6 +19,8 @@
 
 - Maintain a registry from actors to bound elements and parsed bindings to avoid scanning the root for each actor and reparsing bindings on every animation frame. Keep it synchronized when LiveView patches add, remove, or replace nodes or change bindings, and decide how client-side DOM changes trigger synchronization (observation or an explicit refresh).
 
+- Inspect how multiple factors affecting the same attribute rate should compose, including how a delta input should remove only its own control's contribution from the total rate.
+
 - remove redundant element attribute metadata
 
 - associate assigns and htmls elements directly from heex info
