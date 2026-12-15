@@ -698,6 +698,18 @@ function captureTimeouts() {
     assert.equal(bound.getAttribute("cx"), "11",
       "the hook restores the current presentation synchronously after a patch")
 
+    bound.setAttribute("data-lush-compositions", JSON.stringify({
+      position: [
+        {actor: "pilot", attribute: "x"},
+        " ",
+        {actor: "pilot", attribute: "y"},
+      ],
+    }))
+    bound.setAttribute("position", "10 3")
+    lifecycle.updated.call(hook)
+    assert.equal(bound.getAttribute("position"), "11 3",
+      "the shared root hook refreshes composed descendant attributes after a LiveView patch")
+
     // A changed mapping uses the new mapped value and leaves the old destination alone.
     bound.setAttribute("data-lush-bindings", JSON.stringify({y: "cy"}))
     bound.setAttribute("cx", "99")
@@ -903,16 +915,32 @@ console.log("Lush actor hook, actor snapshots, and cleanup checks passed")
 {
   const root = rootWith(element("control"), element("target"))
   root.setAttribute("data-lush-control", "steering drive")
-  const events = new Map(), pushed = [], timers = captureTimeouts()
+  const target = root.querySelectorAll("[data-lush-actor]")[0]
+  target.setAttribute("data-lush-actor", "car")
+  target.setAttribute("data-lush-bindings", JSON.stringify({x: "x", y: "y"}))
+  target.setAttribute("x", "0")
+  target.setAttribute("y", "0")
+  const events = new Map(), pushed = [], actorStates = [], timers = captureTimeouts()
   const hook = {el: root, handleEvent(name, callback) { events.set(name, callback); return name },
     removeHandleEvent(name) { events.delete(name) },
     pushEvent(name, payload, callback) { pushed.push({name, payload}); callback?.({accepted: true}) }}
+  let now = 1_000
+  let frameCallback = null
+  const originalRequestAnimationFrame = globalThis.requestAnimationFrame
+  const originalCancelAnimationFrame = globalThis.cancelAnimationFrame
+  const clock = mock.method(performance, "now", () => now)
+  globalThis.requestAnimationFrame = callback => { frameCallback = callback; return 1 }
+  globalThis.cancelAnimationFrame = () => { frameCallback = null }
   const calls = []
-  const lifecycle = createLushActorHook({keyboardRefreshIntervalMs: 50,
-    beforeInput({control, value}) { calls.push(control); return value }})
+  const lifecycle = createLushActorHook({onActorState(_actor, state) { actorStates.push(state) },
+    beforeInput({control, value, phase}) {
+      calls.push({control, phase})
+      if (phase === "frame" && value.kind === "vector") return {...value, fractions: {x: 1, y: 0}}
+      return value
+    }})
   try {
     lifecycle.mounted.call(hook)
-    events.get("lush:actor_snapshot")({actor: "car", sampled_at_ms: 1,
+    events.get("lush:actor_snapshot")({actor: "car", sampled_at_ms: now,
       values: {x: 0, y: 0, angle: 0}, change_rates: {x: 0, y: 0, angle: 0},
       change_rate_bases: {x: 100, y: 100, angle: 90}, boundaries: {}, vectors: {direction: ["x", "y"]},
       controls: {
@@ -920,13 +948,42 @@ console.log("Lush actor hook, actor snapshots, and cleanup checks passed")
         drive: {type: "keyboard", enabled: true, button_set: [{key: "w", dimension: "y", amount: -1}], inputs: [{actor: "car", kind: "vector", name: "direction"}]},
       }, reconciliation: "client_responsive"})
     root.key("keydown", {key: "w", target: root})
-    assert.deepEqual(calls, ["steering", "drive"])
+    assert.deepEqual(calls, [{control: "steering", phase: "change"}, {control: "drive", phase: "change"}])
     calls.length = 0
-    timers.runNext(50)
-    assert.deepEqual(calls, ["steering", "drive"], "held inputs are refreshed")
+    const reportsBeforeFrame = pushed.length
+    now += 16
+    const heldFrame = frameCallback
+    frameCallback = null
+    assert.equal(typeof heldFrame, "function", "a moving actor schedules its next animation frame")
+    heldFrame(now)
+    assert.deepEqual(calls, [{control: "drive", phase: "frame"}], "the RAF synchronously refreshes active held commands")
+    assert.equal(pushed.length, reportsBeforeFrame, "per-frame input refresh stays local and does not push LiveView events")
+    assert.deepEqual(actorStates.at(-1).changeRates, {x: 100, y: 0, angle: 0},
+      "the frame callback reapplies its transformed command to local actor state")
     root.key("keyup", {key: "w", target: root})
     calls.length = 0
-    for (const timer of timers.scheduled.filter(t => !t.canceled && t.delay === 50)) { timer.canceled = true; timer.callback() }
-    assert.deepEqual(calls, [], "release stops refresh")
-  } finally { lifecycle.destroyed.call(hook); timers.restore() }
+    const releaseFrame = frameCallback
+    frameCallback = null
+    releaseFrame?.(now + 16)
+    assert.deepEqual(calls, [], "release clears the held command so subsequent frames do not refresh it")
+
+    hook._lushActor.reportControlInput("car", "drive", {
+      kind: "vector", name: "direction", fractions: {x: 0, y: -1},
+    })
+    calls.length = 0
+    now += 16
+    const persistentFrame = frameCallback
+    frameCallback = null
+    persistentFrame(now)
+    assert.deepEqual(calls, [{control: "drive", phase: "frame"}],
+      "a nonzero vector command persists and is refreshed without a held key")
+  } finally {
+    lifecycle.destroyed.call(hook)
+    timers.restore()
+    clock.mock.restore()
+    if (originalRequestAnimationFrame === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = originalRequestAnimationFrame
+    if (originalCancelAnimationFrame === undefined) delete globalThis.cancelAnimationFrame
+    else globalThis.cancelAnimationFrame = originalCancelAnimationFrame
+  }
 }

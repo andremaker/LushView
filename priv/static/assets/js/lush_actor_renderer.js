@@ -1,12 +1,12 @@
 /** Render named actor state into component roots using the shared logical runtime. */
-export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate, onBindingUpdate} = {}) {
+export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate, onBindingUpdate, onFrame, shouldRunFrame} = {}) {
   if (!root || typeof root.querySelectorAll !== "function") {
     throw new TypeError("actor renderer requires a queryable LiveView root")
   }
   if (typeof getActorState !== "function") {
     throw new TypeError("actor renderer requires a logical actor state reader")
   }
-  for (const [name, callback] of Object.entries({beforeUpdate, onUpdate})) {
+  for (const [name, callback] of Object.entries({beforeUpdate, onUpdate, onFrame, shouldRunFrame})) {
     if (callback !== undefined && typeof callback !== "function") throw new TypeError(`${name} must be a function`)
   }
   if (onBindingUpdate !== undefined && typeof onBindingUpdate !== "function") {
@@ -16,6 +16,8 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
   let destroyed = false
   let frameHandle = null
   const activeActors = new Set()
+  let elementsByActor = new Map()
+  let compositionsByActor = new Map()
 
   function viewOwner(element) {
     return element?.closest?.("[data-phx-session], [data-phx-main]") ?? null
@@ -28,26 +30,87 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
   }
 
   function elementsFor(actor) {
+    return [...(elementsByActor.get(actor) || [])].filter(([element]) =>
+      element?.isConnected !== false && (!root.contains || root.contains(element)))
+  }
+
+  function rebuildRegistry() {
+    elementsByActor = new Map()
+    compositionsByActor = new Map()
     const rootOwner = viewOwner(root)
-    return boundElements().filter(element =>
-      element?.isConnected !== false &&
-      (!root.contains || root.contains(element)) &&
-      viewOwner(element) === rootOwner &&
-      element.getAttribute("data-lush-actor") === actor,
-    )
+    const entries = boundElements().map(element => ({
+      element,
+      actor: element.getAttribute("data-lush-actor"),
+      bindings: parseBindings(element),
+      compositions: parseCompositions(element),
+    }))
+    for (const entry of entries) {
+      const {element, actor, bindings = {}, compositions = {}} = entry || {}
+      if (!element || element.isConnected === false || (root.contains && !root.contains(element)) ||
+          viewOwner(element) !== rootOwner || typeof actor !== "string" || !actor) continue
+      if (!elementsByActor.has(actor)) elementsByActor.set(actor, new Map())
+      elementsByActor.get(actor).set(element, bindings)
+      for (const [target, parts] of Object.entries(compositions)) {
+        if (!Array.isArray(parts)) continue
+        const dependencies = parts.filter(part => part && typeof part === "object" && part.actor)
+        const composed = {element, target, parts, dependencies}
+        for (const dependencyActor of new Set(dependencies.map(({actor}) => actor))) {
+          if (!compositionsByActor.has(dependencyActor)) compositionsByActor.set(dependencyActor, new Set())
+          compositionsByActor.get(dependencyActor).add(composed)
+        }
+      }
+    }
+  }
+
+  function renderComposed(entry, nowMs) {
+    let moving = false
+    let hasState = false
+    let complete = true
+    const rendered = entry.parts.map(part => {
+      if (typeof part === "string") return part
+      if (part && Object.hasOwn(part, "value")) return String(part.value)
+      if (part && typeof part.actor === "string" && typeof part.attribute === "string") {
+        const state = getActorState(part.actor, nowMs)
+        const value = state?.values?.[part.attribute]
+        if (!Number.isFinite(value)) {
+          complete = false
+          return ""
+        }
+        hasState = true
+        if (state.changeRates?.[part.attribute] || state.courseActive === true) moving = true
+        return String(value)
+      }
+      return ""
+    }).join("")
+    if (!hasState || !complete || entry.element.getAttribute(entry.target) === null) return moving
+    const current = entry.element.getAttribute(entry.target)
+    const currentString = current && typeof current === "object" &&
+      ["x", "y", "z"].every(axis => Number.isFinite(current[axis]))
+      ? [current.x, current.y, current.z].join(" ")
+      : String(current)
+    if (currentString !== rendered) {
+      const update = {element: entry.element, actor: null, attribute: null,
+        binding: entry.target, dependencies: entry.dependencies, value: rendered}
+      if (beforeUpdate?.(update) !== false) {
+        entry.element.setAttribute(entry.target, rendered)
+        onUpdate?.(update)
+        onBindingUpdate?.(update)
+      }
+    }
+    return moving
   }
 
   function renderActor(actor, nowMs) {
     const elements = elementsFor(actor)
-    if (elements.length === 0) return false
+    const compositions = compositionsByActor.get(actor) || []
+    if (elements.length === 0 && compositions.size === 0) return false
     const state = getActorState(actor, nowMs)
     if (!state) return false
 
     let movingBinding = false
     let hasMappedBinding = false
 
-    for (const element of elements) {
-      const bindings = parseBindings(element)
+    for (const [element, bindings] of elements) {
       for (const [actorAttribute, binding] of Object.entries(bindings)) {
         const value = state.values?.[actorAttribute]
         if (!Number.isFinite(value)) continue
@@ -85,11 +148,16 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
       }
     }
 
+    for (const entry of compositions) {
+      if (renderComposed(entry, nowMs)) movingBinding = true
+      hasMappedBinding = true
+    }
+
     return movingBinding || (hasMappedBinding && state.courseActive === true)
   }
 
   function schedule() {
-    if (!destroyed && frameHandle === null && activeActors.size > 0 &&
+    if (!destroyed && frameHandle === null && (activeActors.size > 0 || shouldRunFrame?.()) &&
         typeof globalThis.requestAnimationFrame === "function") {
       frameHandle = globalThis.requestAnimationFrame(renderFrame)
     }
@@ -98,6 +166,7 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
   function renderFrame(nowMs) {
     frameHandle = null
     if (destroyed) return
+    onFrame?.(nowMs)
     for (const actor of [...activeActors]) {
       if (!renderActor(actor, nowMs)) activeActors.delete(actor)
     }
@@ -114,12 +183,8 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
 
   function refresh(nowMs = performance.now()) {
     if (destroyed || !Number.isFinite(nowMs)) return false
-    const actors = new Set(activeActors)
-    for (const element of boundElements()) {
-      if (element?.isConnected === false) continue
-      const actor = element.getAttribute("data-lush-actor")
-      if (actor) actors.add(actor)
-    }
+    rebuildRegistry()
+    const actors = new Set([...activeActors, ...elementsByActor.keys(), ...compositionsByActor.keys()])
     for (const actor of actors) render(actor, nowMs)
     return true
   }
@@ -134,6 +199,7 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
     activeActors.clear()
   }
 
+  rebuildRegistry()
   return {render, refresh, destroy}
 }
 
@@ -153,6 +219,21 @@ export function parseBindings(element) {
   } catch (_error) {
     return {}
   }
+}
+
+export function parseCompositions(element) {
+  const raw = element?.getAttribute?.("data-lush-compositions")
+  if (!raw) return {}
+  try {
+    const value = JSON.parse(raw)
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {}
+    return Object.fromEntries(Object.entries(value).filter(([target, parts]) =>
+      typeof target === "string" && target.length > 0 && Array.isArray(parts) &&
+      parts.every(part => typeof part === "string" ||
+        (part && typeof part === "object" && !Array.isArray(part) &&
+         (Object.hasOwn(part, "value") || (typeof part.actor === "string" && typeof part.attribute === "string")))),
+    ))
+  } catch (_error) { return {} }
 }
 
 /** Preserve actor-rendered attributes across a matching LiveView patch. */

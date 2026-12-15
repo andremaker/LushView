@@ -43,6 +43,40 @@ defmodule LushView.ActorComponentBindingTest do
            }
   end
 
+  test "composed bindings describe literals, actor attributes, and LiveView values" do
+    attrs =
+      LushView.composed_bindings(actor_assign(), %{
+        position: [{:actor, :x}, " ", {:value, 1.65}, " ", {:actor, :circle, :x}]
+      })
+
+    assert attrs["data-lush-actor"] == "circle"
+
+    assert JSON.decode!(attrs["data-lush-compositions"]) == %{
+             "position" => [
+               %{"actor" => "circle", "attribute" => "x"},
+               " ",
+               %{"value" => 1.65},
+               " ",
+               %{"actor" => "circle", "attribute" => "x"}
+             ]
+           }
+  end
+
+  test "composed bindings require an actor dependency and unique normalized targets" do
+    assert_raise ArgumentError,
+                 "composition for title must reference at least one actor attribute",
+                 fn ->
+                   LushView.composed_bindings(actor_assign(), %{title: [{:value, "Pilot"}]})
+                 end
+
+    assert_raise ArgumentError, "composed DOM attributes must be unique", fn ->
+      LushView.composed_bindings(actor_assign(), %{
+        position: [{:actor, :x}],
+        "position" => [{:actor, :x}]
+      })
+    end
+  end
+
   test "a function component can bind its existing root without replacing its structure" do
     assigns = %{actor: actor_assign()}
     binding_attrs = LushView.actor_bindings(assigns.actor, %{x: "cx"})

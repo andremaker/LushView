@@ -166,6 +166,86 @@ defmodule LushView do
   def actor_bindings(_assigns, _mapping),
     do: raise(ArgumentError, "actor_bindings expects component assigns as a map")
 
+  @doc """
+  Builds metadata for complete DOM attributes composed from literals, actor
+  attributes, and values rendered by LiveView.
+
+  Parts are strings, `{:actor, attribute}`, `{:actor, actor_name, attribute}`,
+  or `{:value, value}`. The actor name in the two-element form is the actor
+  supplied by `assigns`.
+  """
+  def composed_bindings(assigns, compositions) when is_map(assigns) and is_map(compositions) do
+    metadata = Map.get(assigns, :__lush__)
+
+    unless is_map(metadata) and is_atom(Map.get(metadata, :name)) and
+             is_map(Map.get(metadata, :config)) do
+      raise ArgumentError, "composed_bindings expects component assigns from LushView.lush/2"
+    end
+
+    base_actor = Atom.to_string(metadata.name)
+    attributes = Map.get(metadata.config, :attributes, %{})
+
+    if map_size(compositions) == 0 do
+      raise ArgumentError, "composed bindings must include at least one target attribute"
+    end
+
+    normalized_entries =
+      Enum.map(compositions, fn {target, parts} ->
+        target = normalize_dom_attribute!(target)
+
+        unless is_list(parts) and parts != [] do
+          raise ArgumentError, "composition for #{target} must be a nonempty list"
+        end
+
+        normalized_parts = Enum.map(parts, &normalize_composition_part!(&1, base_actor, attributes))
+
+        unless Enum.any?(normalized_parts, &(is_map(&1) and Map.has_key?(&1, "actor"))) do
+          raise ArgumentError, "composition for #{target} must reference at least one actor attribute"
+        end
+
+        {target, normalized_parts}
+      end)
+
+    targets = Enum.map(normalized_entries, &elem(&1, 0))
+
+    if length(targets) != MapSet.size(MapSet.new(targets)) do
+      raise ArgumentError, "composed DOM attributes must be unique"
+    end
+
+    normalized = Map.new(normalized_entries)
+
+    %{
+      "data-lush-actor" => base_actor,
+      "data-lush-compositions" => JSON.encode!(normalized)
+    }
+  end
+
+  def composed_bindings(_assigns, _compositions),
+    do: raise(ArgumentError, "composed_bindings expects component assigns and a composition map")
+
+  defp normalize_composition_part!(part, _base_actor, _attributes) when is_binary(part),
+    do: part
+
+  defp normalize_composition_part!({:actor, attribute}, base_actor, attributes) do
+    attribute = normalize_actor_attribute!(attribute, attributes)
+    %{"actor" => base_actor, "attribute" => Atom.to_string(attribute)}
+  end
+
+  defp normalize_composition_part!({:actor, actor, attribute}, _base_actor, _attributes)
+       when is_atom(actor) and not is_nil(actor) and (is_atom(attribute) or is_binary(attribute)) do
+    %{
+      "actor" => Atom.to_string(actor),
+      "attribute" => if(is_atom(attribute), do: Atom.to_string(attribute), else: attribute)
+    }
+  end
+
+  defp normalize_composition_part!({:value, value}, _base_actor, _attributes)
+       when is_binary(value) or is_number(value) or is_boolean(value),
+       do: %{"value" => value}
+
+  defp normalize_composition_part!(part, _base_actor, _attributes),
+    do: raise(ArgumentError, "invalid composed attribute part #{inspect(part)}")
+
   defp normalize_actor_attribute!(attribute, attributes) when is_atom(attribute) do
     if Map.has_key?(attributes, attribute),
       do: attribute,

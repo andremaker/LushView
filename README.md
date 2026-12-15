@@ -42,7 +42,7 @@ Register the browser hook in your application's JavaScript entry point:
 ```js
 import {createLushActorHook} from "lush_view/priv/static/assets/js/lush_actor_hook.js"
 
-Hooks.LushActor = createLushActorHook()
+Hooks.LushActor = createLushActorHook({})
 ```
 
 Use `beforeUpdate` to intercept a renderer update before it writes a value.
@@ -87,7 +87,7 @@ defmodule MyAppWeb.SceneLive do
 end
 ```
 
-Bind actor values to the element that renders them. A component receives the actor map as assigns, so it can use `@x` and `@y` as ordinary component values:
+The `actor_bindings/2` helper remains available when server-rendered binding metadata is preferred. A component receives the actor map as assigns, so it can use `@x` and `@y` as ordinary component values:
 
 ```elixir
 import LushView, only: [actor_bindings: 2]
@@ -100,7 +100,6 @@ def circle(assigns) do
   ~H"""
   <circle
     id={"actor-#{@__lush__.name}"}
-    phx-hook="LushActor"
     {actor_bindings(assigns, %{x: "cx", y: "cy"})}
     cx={@x}
     cy={@y}
@@ -112,8 +111,34 @@ end
 Render it with the actor assign:
 
 ```heex
-<.circle {@lush.circle} />
+<div id="actor-region" phx-hook="LushActor">
+  <.circle {@lush.circle} />
+</div>
 ```
+
+Use `composed_bindings/2` when several values produce one complete DOM attribute. Actor references, literal strings, and LiveView values can be mixed in order:
+
+```elixir
+import LushView, only: [composed_bindings: 2]
+
+def player(assigns) do
+  bindings =
+    composed_bindings(assigns, %{
+      position: [{:actor, :x}, " ", {:value, assigns.eye_height}, " ", {:actor, :z}]
+    })
+
+  assigns = assign(assigns, :position_bindings, bindings)
+
+  ~H"""
+  <a-entity
+    {@position_bindings}
+    position={"#{@x} #{@eye_height} #{@z}"}
+  />
+  """
+end
+```
+
+Lush records each actor dependency and recomposes the entire target attribute when one changes. `{:value, value}` carries a LiveView value in the composition metadata; a new LiveView patch refreshes that value while actor values continue to animate locally. Composition parts are static references and literals; this form has no conditional branches.
 
 The browser updates the bound visual values between server samples. LiveView remains the application interface for server events and assigns; LushView applies the actor's configured reconciliation policy when the two sides report different values.
 
@@ -220,7 +245,8 @@ through each step.
 ## Intercept control inputs
 
 Pass `beforeInput` when creating the browser hook to inspect, change, or reject
-an input before LushView applies it locally or sends it to the server:
+an input before LushView applies it locally. Accepted input changes are also
+reported to the server:
 
 ```js
 Hooks.LushActor = createLushActorHook({
@@ -232,10 +258,13 @@ Hooks.LushActor = createLushActorHook({
 ```
 
 The callback runs synchronously and receives the control name, `value`, `source`,
-`actor`, and LiveView `root`. Return the input value to continue, a modified
-value to change it, or `false` to reject it. `source` identifies the control
-operation: `"input"`, `"pointer"`, or `"trigger"`; a trigger has a `null`
-value and can be accepted or rejected. Pointer inputs may be batched before
-they are sent to the server. Physical key and pointer tracking continues even
-when an input is rejected, so rejecting a release can leave an earlier input
-active until another accepted input changes it.
+`phase`, `actor`, and LiveView `root`. Return the input value to continue, a
+modified value to change it, or `false` to reject it. `source` identifies the
+control operation: `"input"`, `"pointer"`, or `"trigger"`; a trigger has a
+`null` value and can be accepted or rejected. `phase` is `"change"` for an
+input update and `"frame"` when Lush reapplies the latest nonzero input from
+its animation-frame loop. Frame callbacks update local actor state without
+sending a LiveView event. Input commands remain active until replaced, usually
+by a zero vector or zero rate. Physical key events only change keyboard command
+state; they are not the input command itself. Pointer inputs may be batched
+before they are sent to the server.

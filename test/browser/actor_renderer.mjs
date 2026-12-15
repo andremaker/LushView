@@ -24,6 +24,48 @@ function bindingRoot(elements) {
   }}
 }
 
+
+{
+  const target = boundElement("pilot", {}, {
+    position: "0 1.65 0",
+    "data-lush-compositions": JSON.stringify({
+      position: [
+        {actor: "pilot", attribute: "x"},
+        " ",
+        {value: 1.65},
+        " ",
+        {actor: "camera", attribute: "z"},
+      ],
+    }),
+  })
+  let values = {pilot: {x: 2}, camera: {z: -4}}
+  const renderer = createActorRenderer({
+    root: bindingRoot([target]),
+    getActorState: actor => ({values: values[actor], changeRates: {x: 0, z: 0}}),
+  })
+  renderer.render("pilot", 100)
+  assert.equal(target.getAttribute("position"), "2 1.65 -4",
+    "compositions write the whole attribute from multiple actors and LiveView values")
+  target.setAttribute("data-lush-compositions", JSON.stringify({
+    position: [
+      {actor: "pilot", attribute: "x"},
+      " ",
+      {value: 2.1},
+      " ",
+        {actor: "camera", attribute: "z"},
+    ],
+  }))
+  values = {pilot: {x: 3}, camera: {z: -5}}
+  renderer.refresh(200)
+  assert.equal(target.getAttribute("position"), "3 2.1 -5",
+    "refresh picks up patched LiveView composition values and actor dependencies")
+  values.camera.z = -6
+  renderer.render("camera", 300)
+  assert.equal(target.getAttribute("position"), "3 2.1 -6",
+    "an update to any referenced actor recomposes the complete target attribute")
+  renderer.destroy()
+}
+
 {
   const target = boundElement("pilot", {x: "data-x"}, {"data-x": "0"})
   let frame
@@ -359,7 +401,13 @@ function bindingRoot(elements) {
     },
   }
   const bindingUpdates = []
-  const lifecycle = createLushActorHook({onBindingUpdate: update => bindingUpdates.push(update)})
+  const lifecycle = createLushActorHook({
+    onBindingUpdate: update => bindingUpdates.push(update),
+    bindingRegistry: () => [
+      {element: target, actor: "pilot", bindings: {x: "cx"}},
+      ...(registryEnabled ? [{element: registeredTarget, actor: "pilot", bindings: {x: "cz"}}] : []),
+    ],
+  })
   try {
     lifecycle.mounted.call(hook)
     publicInterface = globalThis.window.LushView
