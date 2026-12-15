@@ -28,12 +28,12 @@ Production use is not recommended at this stage.
 
 ## Add LushView to a Phoenix application
 
-LushView requires Elixir 1.19 or newer and Phoenix LiveView 0.18.12 or newer. Add it to your application's dependencies in `mix.exs`. For example, using the GitHub repository:
+LushView requires Elixir 1.19 or newer and Phoenix LiveView 0.18.12 or newer. Add it to your application's dependencies in `mix.exs`:
 
 ```elixir
 defp deps do
   [
-    {:lush_view, github: "andremaker/LushView"},
+    {:lush_view, "~> 0.1.0"},
     {:phoenix_live_view, "~> 1.2"}
   ]
 end

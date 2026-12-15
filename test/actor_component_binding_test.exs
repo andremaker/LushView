@@ -71,8 +71,8 @@ defmodule LushView.ActorComponentBindingTest do
 
     assert_raise ArgumentError, "composed DOM attributes must be unique", fn ->
       LushView.composed_bindings(actor_assign(), %{
-        position: [{:actor, :x}],
-        "position" => [{:actor, :x}]
+        "position" => [{:actor, :x}],
+        position: [{:actor, :x}]
       })
     end
   end

@@ -98,24 +98,37 @@ defmodule LushView.ActorRuntime do
              report <- Map.put(report, :change_rates, current_change_rates(actor_state)),
              {:ok, socket} <- reconcile(socket, actor_name, report, now_ms) do
           actor_state = get_in(runtime(socket), [@actors_key, actor_name])
-          sample = actor_sample(actor_state, now_ms, runtime(socket))
-          {:halt, %{accepted: true, actor: actor_string, sample: sample}, socket}
+
+          if client_authoritative?(actor_state.reconciliation) do
+            {:halt, %{accepted: true, actor: actor_string}, socket}
+          else
+            sample = actor_sample(actor_state, now_ms, runtime(socket))
+            {:halt, %{accepted: true, actor: actor_string, sample: sample}, socket}
+          end
         else
           {:error, _reason, _socket} ->
-            {:halt,
-             %{
-               accepted: false,
-               actor: actor_string,
-               sample: actor_sample(actor_state, now_ms, runtime(socket))
-             }, socket}
+            if client_authoritative?(actor_state.reconciliation) do
+              {:halt, %{accepted: false, actor: actor_string}, socket}
+            else
+              {:halt,
+               %{
+                 accepted: false,
+                 actor: actor_string,
+                 sample: actor_sample(actor_state, now_ms, runtime(socket))
+               }, socket}
+            end
 
           _invalid_report ->
-            {:halt,
-             %{
-               accepted: false,
-               actor: actor_string,
-               sample: actor_sample(actor_state, now_ms, runtime(socket))
-             }, socket}
+            if client_authoritative?(actor_state.reconciliation) do
+              {:halt, %{accepted: false, actor: actor_string}, socket}
+            else
+              {:halt,
+               %{
+                 accepted: false,
+                 actor: actor_string,
+                 sample: actor_sample(actor_state, now_ms, runtime(socket))
+               }, socket}
+            end
         end
     end
   end
@@ -1027,9 +1040,20 @@ defmodule LushView.ActorRuntime do
         is_nil(Map.get(actor_state, :pending_action_course))
       end)
 
-    if publish?,
-      do: publish_actor_snapshots(socket, visible_actors, now_ms),
-      else: update_actor_assign(socket, visible_actors, now_ms)
+    if publish? do
+      {client_authoritative, publishable} =
+        Enum.split_with(visible_actors, fn {_actor_name, actor_state} ->
+          client_authoritative?(actor_state.reconciliation)
+        end)
+
+      socket = update_actor_assign(socket, Map.new(client_authoritative), now_ms)
+
+      if publishable == [],
+        do: socket,
+        else: publish_actor_snapshots(socket, Map.new(publishable), now_ms)
+    else
+      update_actor_assign(socket, visible_actors, now_ms)
+    end
   end
 
   defp advance_actor(socket, actor_name, now_ms) do
@@ -1098,7 +1122,13 @@ defmodule LushView.ActorRuntime do
         end
 
       socket = update_actor_state(socket, actor_name, actor_state)
-      socket = publish_actor_snapshots(socket, %{actor_name => actor_state}, now_ms)
+      socket =
+        if client_authoritative?(actor_state.reconciliation) do
+          update_actor_assign(socket, %{actor_name => actor_state}, now_ms)
+        else
+          publish_actor_snapshots(socket, %{actor_name => actor_state}, now_ms)
+        end
+
       {:ok, schedule_actor_tick(socket)}
     else
       nil -> {:error, :unknown_actor, socket}
@@ -2149,9 +2179,16 @@ defmodule LushView.ActorRuntime do
             actor_render_state_changed?(Map.fetch!(actors, actor_name), actor_state)
         end)
 
-      if map_size(changed_actors) == 0,
+      {client_authoritative, publishable} =
+        Enum.split_with(changed_actors, fn {_actor_name, actor_state} ->
+          client_authoritative?(actor_state.reconciliation)
+        end)
+
+      socket = update_actor_assign(socket, Map.new(client_authoritative), now_ms)
+
+      if publishable == [],
         do: socket,
-        else: publish_actor_snapshots(socket, changed_actors, now_ms)
+        else: publish_actor_snapshots(socket, Map.new(publishable), now_ms)
     end
   end
 

@@ -189,6 +189,59 @@ assert.equal(clientAuthorityAdapter.getState("client", 1_100).values.x, 200)
 assert.equal(clientAuthorityAdapter.reportSample("client", 1_100).values.x, 200,
   "client-authoritative policy does not send a client-responsive snap recovery target")
 
+const authoritativeCameraAdapter = createActorAdapter()
+authoritativeCameraAdapter.attachActor("camera", {
+  values: {yaw: 0, pitch: 0},
+  changeRates: {yaw: 0, pitch: 0},
+  changeRateBases: {yaw: 90, pitch: 90},
+  boundaries: {},
+  vectors: {},
+  sampledAtMs: 1_000,
+  reconciliation: "client_authoritative",
+  controls: {
+    camera_pitch: {
+      type: "keyboard",
+      inputs: [{actor: "camera", kind: "attribute", name: "pitch"}],
+    },
+  },
+})
+const delayedPresetCourse = {
+  id: "camera-preset-1", started_at: 1_000, origin: {yaw: 0, pitch: 0}, repeat: false,
+  steps: [{actions: [{attribute: "yaw", factors: {add: 90, milliseconds: 1_000}, options: {}}], completion: "all"}],
+}
+const localPitchInput = authoritativeCameraAdapter.applyControlInput("camera", "camera_pitch", {
+  kind: "attribute", name: "pitch", change_rate: -90,
+}, 1_100)
+assert.equal(localPitchInput.accepted, true)
+const delayedPresetSnapshot = authoritativeCameraAdapter.receiveSnapshot({
+  actor: "camera", sampled_at_ms: 1_150, values: {yaw: 0, pitch: 0}, change_rates: {yaw: 0, pitch: 0},
+  reconciliation: "client_authoritative", course: delayedPresetCourse,
+}, {clientNowMs: 1_150, serverMinusClientMs: 0})
+assert.equal(delayedPresetSnapshot.ignoredCourseSnapshot, true,
+  "an older server course cannot overtake a newer client-authoritative input")
+assert.deepEqual(authoritativeCameraAdapter.getState("camera", 1_200).values, {yaw: 0, pitch: -9})
+
+const activeCourseAdapter = createActorAdapter()
+activeCourseAdapter.attachActor("camera", {
+  values: {yaw: 0, pitch: 0}, changeRates: {yaw: 0, pitch: 0},
+  changeRateBases: {yaw: 90, pitch: 90}, boundaries: {}, vectors: {}, sampledAtMs: 1_000,
+  reconciliation: "client_authoritative",
+  controls: {
+    camera_pitch: {
+      type: "keyboard",
+      inputs: [{actor: "camera", kind: "attribute", name: "pitch"}],
+    },
+  },
+})
+activeCourseAdapter.startCourse("camera", delayedPresetCourse, {
+  nowMs: 1_000, startedAtMs: 1_000, baseRates: {yaw: 90, pitch: 90},
+})
+activeCourseAdapter.applyControlInput("camera", "camera_pitch", {
+  kind: "attribute", name: "pitch", change_rate: -90,
+}, 1_100)
+assert.deepEqual(activeCourseAdapter.getState("camera", 1_200).values, {yaw: 9, pitch: -9},
+  "client-authoritative input cancels a course so it cannot restore server-owned rates")
+
 const furthestProgressAdapter = createActorAdapter()
 furthestProgressAdapter.attachActor("pilot", {
   values: {x: 0}, changeRates: {x: 0}, boundaries: {x: [0, 100]},

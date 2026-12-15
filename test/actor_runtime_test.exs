@@ -678,6 +678,46 @@ defmodule LushView.ActorRuntimeTest do
     assert_in_delta socket.private.lush_view.actors.pilot.attributes.x.value, 30, 0.0001
   end
 
+  test "client-authoritative samples update server state without echoing actor snapshots" do
+    socket = %Phoenix.LiveView.Socket{
+      transport_pid: self(),
+      assigns: %{__changed__: %{}},
+      private: %{live_temp: %{push_events: []}}
+    }
+
+    socket =
+      LushView.lush(socket,
+        actors: [
+          pilot: [
+            attributes: %{x: %{value: 0, change_rate_base: 10}},
+            reconciliation: :client_authoritative
+          ]
+        ]
+      )
+
+    _initial_snapshot = Phoenix.LiveView.Utils.get_push_events(socket)
+
+    assert {:halt, %{accepted: true, actor: "pilot"} = reply, socket} =
+             ActorRuntime.handle_event_at(
+               "lush:actor_sample",
+               %{
+                 "actor" => "pilot",
+                 "sampled_at_ms" => 100,
+                 "values" => %{"x" => 20},
+                 "change_rates" => %{"x" => 10}
+               },
+               socket,
+               1_000
+             )
+
+    assert socket.private.lush_view.actors.pilot.attributes.x.value == 20
+    assert Phoenix.LiveView.Utils.get_push_events(socket) == []
+    refute Map.has_key?(reply, :sample)
+
+    socket = ActorRuntime.advance(socket, 1_100)
+    assert Phoenix.LiveView.Utils.get_push_events(socket) == []
+  end
+
   test "client-authoritative samples keep the configured course timeline but drive actor values" do
     socket =
       actor_socket(

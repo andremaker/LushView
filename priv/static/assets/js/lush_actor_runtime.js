@@ -252,8 +252,9 @@ export function createActorRuntime({
     return snapshot()
   }
 
-  function setChangeRates(changeRates, nowMs) {
+  function setChangeRates(changeRates, nowMs, {cancelCourse = false} = {}) {
     sample(nowMs)
+    if (cancelCourse) cancelActionCourse()
     currentRates = completeRates(currentValues, changeRates)
     const bounded = advanceAttributes({
       values: currentValues,
@@ -272,6 +273,19 @@ export function createActorRuntime({
       snapRecovery.changeRates = recovery.changeRates
     }
     return snapshot()
+  }
+
+  function cancelActionCourse() {
+    actionCourseCursor = null
+    actionCourseId = null
+    actionCourseStartedAt = null
+    actionCourseStartedAtIsServerTime = true
+    actionCourseElapsedMs = 0
+    actionCourseActive = false
+    if (snapRecovery) {
+      snapRecovery.courseCursor = null
+      snapRecovery.courseActive = false
+    }
   }
 
   function startCourse(definition, {
@@ -627,6 +641,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       contributions: new Map(),
       courseId: null,
       courseOrigin: null,
+      lastClientInputAtMs: null,
     }
     actors.set(actor, entry)
     return runtime
@@ -648,6 +663,26 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     }
     if (!Number.isFinite(clientNowMs)) throw new TypeError("clientNowMs must be a finite number")
     const entry = actors.get(actor)
+    const reconciliation = snapshot.reconciliation ?? entry?.reconciliation ?? null
+    const staleClientAuthoritativeCourse = clientAuthoritativePolicy(reconciliation) &&
+      entry?.lastClientInputAtMs !== null && entry?.lastClientInputAtMs !== undefined &&
+      serverMinusClientMs !== null && snapshot.course &&
+      Number.isFinite(snapshot.course.started_at) &&
+      snapshot.course.started_at <= entry.lastClientInputAtMs + serverMinusClientMs
+    if (staleClientAuthoritativeCourse) {
+      const serverSample = entry.runtime.observeServerSample({
+        sampled_at_ms: snapshot.sampled_at_ms,
+        values: snapshot.values,
+        change_rates: snapshot.change_rates ?? {},
+      }, snapshot.course)
+      return {
+        accepted: false,
+        ignoredCourseSnapshot: true,
+        initial: false,
+        state: entry.runtime.sample(clientNowMs),
+        serverSample,
+      }
+    }
     const sameCourseId = entry?.courseId && snapshot.course?.id === entry.courseId
     const originChanged = sameCourseId && snapshot.course?.origin && entry.courseOrigin &&
       !sameNumericRecord(snapshot.course.origin, entry.courseOrigin)
@@ -671,7 +706,6 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
         serverSample,
       }
     }
-    const reconciliation = snapshot.reconciliation ?? entry?.reconciliation ?? null
     const serverWonFurthestProgress = snapshot.furthest_progress_winner === "server" &&
       furthestProgressPolicy(reconciliation) && snapshot.course?.id !== entry?.courseId
     const receivedCourse = serverWonFurthestProgress && snapshot.course
@@ -855,9 +889,13 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       if (contributors?.size === 0) entry.contributions.delete(key)
       const displacement = Object.fromEntries(entry.attributes.map(name => [name, name === input.name ? delta : 0]))
       entry.runtime.applyDisplacement(displacement, nowMs)
-      const state = entry.runtime.setChangeRates(effectiveRates(entry), nowMs)
+      const clientAuthoritative = clientAuthoritativePolicy(entry.reconciliation)
+      const state = entry.runtime.setChangeRates(effectiveRates(entry), nowMs, {
+        cancelCourse: clientAuthoritative,
+      })
       entry.courseId = null
       entry.courseOrigin = null
+      if (clientAuthoritative) entry.lastClientInputAtMs = nowMs
       if (typeof onState === "function") onState(actor, state, {accepted: true, control, input})
       return {accepted: true, state}
     }
@@ -880,7 +918,15 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     }
     contributors.set(control, contribution)
 
-    const state = entry.runtime.setChangeRates(effectiveRates(entry), nowMs)
+    const clientAuthoritative = clientAuthoritativePolicy(entry.reconciliation)
+    const state = entry.runtime.setChangeRates(effectiveRates(entry), nowMs, {
+      cancelCourse: clientAuthoritative,
+    })
+    if (clientAuthoritative) {
+      entry.courseId = null
+      entry.courseOrigin = null
+      entry.lastClientInputAtMs = nowMs
+    }
     if (typeof onState === "function") onState(actor, state, {accepted: true, control, input})
     return {accepted: true, state}
   }
@@ -1198,6 +1244,13 @@ function clientReconciliationPolicy(reconciliation) {
     : reconciliation
   return policy === "client_responsive" || policy === "client_authoritative" ||
     policy === "furthest_progress"
+}
+
+function clientAuthoritativePolicy(reconciliation) {
+  const policy = reconciliation && typeof reconciliation === "object"
+    ? reconciliation.policy
+    : reconciliation
+  return policy === "client_authoritative"
 }
 
 function clientResponsivePolicy(reconciliation) {
