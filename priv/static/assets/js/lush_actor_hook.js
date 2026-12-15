@@ -38,10 +38,10 @@ export function createLushActorHook({
   onBindingUpdate,
   actorSnapThreshold,
   actorReportIntervalMs = 0,
-  beforeInput,
+  beforeLogicalInput,
 } = {}) {
-  if (beforeInput !== undefined && typeof beforeInput !== "function") {
-    throw new TypeError("beforeInput must be a function")
+  if (beforeLogicalInput !== undefined && typeof beforeLogicalInput !== "function") {
+    throw new TypeError("beforeLogicalInput must be a function")
   }
   return {
     mounted() {
@@ -63,8 +63,8 @@ export function createLushActorHook({
         beforeUpdate,
         onUpdate,
         onBindingUpdate,
-        onFrame: refreshActiveInputs,
-        shouldRunFrame: hasActiveInputs,
+        onFrame: refreshActiveLogicalInputs,
+        shouldRunFrame: hasActiveLogicalInputs,
       })
       const controller = globalThis.document?.createElement?.("span") || null
       if (controller) {
@@ -96,7 +96,7 @@ export function createLushActorHook({
       const lastActorReports = new Map()
       const heldKeys = new Map()
       const heldMouseButtons = new Set()
-      const activeInputs = new Map()
+      const activeLogicalInputs = new Map()
       const blockedHeldKeys = new Map()
       const controlAvailability = new Map()
       const keyboardBindings = new Map()
@@ -227,55 +227,55 @@ export function createLushActorHook({
         }
       }
 
-      function dispatchInput(
+      function dispatchLogicalInput(
         type,
         control,
-        value,
+        logicalInput,
         actor = null,
         {phase = "change", report = true, render = true, nowMs} = {},
       ) {
         if (destroyed) return false
-        const commandValue = type === "input" && phase !== "frame"
-          ? {...value, ...(value?.fractions ? {fractions: {...value.fractions}} : {})}
+        const commandLogicalInput = type === "logicalInput" && phase !== "frame"
+          ? {...logicalInput, ...(logicalInput?.fractions ? {fractions: {...logicalInput.fractions}} : {})}
           : null
-        if (beforeInput) {
-          value = beforeInput({control, value, source: type, phase, actor, root})
-          if (value === false) return false
-          if (value && typeof value.then === "function") {
-            throw new TypeError("beforeInput must return synchronously")
+        if (beforeLogicalInput) {
+          logicalInput = beforeLogicalInput({control, logicalInput, source: type, phase, actor, root})
+          if (logicalInput === false) return false
+          if (logicalInput && typeof logicalInput.then === "function") {
+            throw new TypeError("beforeLogicalInput must return synchronously")
           }
-          if (type === "trigger" ? value !== null : !value || typeof value !== "object" || Array.isArray(value)) {
-            throw new TypeError("beforeInput must return the input value or false")
+          if (type === "trigger" ? logicalInput !== null : !logicalInput || typeof logicalInput !== "object" || Array.isArray(logicalInput)) {
+            throw new TypeError("beforeLogicalInput must return the logical input or false")
           }
         }
-        if (type === "input") {
-          const accepted = applyControlInput(actor, control, value, {report, render, nowMs})
-          if (accepted && commandValue) {
-            activeInputs.set(`${actor}:${control}:${commandValue.kind}:${commandValue.name}`, {
-              actor, control, input: commandValue,
+        if (type === "logicalInput") {
+          const accepted = applyLogicalInput(actor, control, logicalInput, {report, render, nowMs})
+          if (accepted && commandLogicalInput) {
+            activeLogicalInputs.set(`${actor}:${control}:${commandLogicalInput.kind}:${commandLogicalInput.name}`, {
+              actor, control, logicalInput: commandLogicalInput,
             })
           }
           return accepted
         }
-        if (type === "pointer") return applyPointerControl(control, value)
+        if (type === "pointer") return applyPointerControl(control, logicalInput)
         if (type === "trigger") return applyTriggerControl(control)
         return false
       }
 
-      function reportControlInput(actor, control, input) {
-        return dispatchInput("input", control, input, actor)
+      function reportLogicalInput(actor, control, logicalInput) {
+        return dispatchLogicalInput("logicalInput", control, logicalInput, actor)
       }
 
-      function applyControlInput(actor, control, input, {report = true, render = true, nowMs = performance.now()} = {}) {
+      function applyLogicalInput(actor, control, logicalInput, {report = true, render = true, nowMs = performance.now()} = {}) {
         if (destroyed || (report && typeof pushEvent !== "function")) return false
         const now = nowMs
-        const result = actorAdapter.applyControlInput(actor, control, input, now)
+        const result = actorAdapter.applyControlInput(actor, control, logicalInput, now)
         if (!result?.accepted) return false
         const reportState = report ? (actorAdapter.reportSample?.(actor, now) || result.state) : null
         if (publicWindow) {
           publishActorState(publicWindow, root, actor,
             nowMs => actorAdapter.getState(actor, nowMs), {
-              lastInput: {control, input, sampledAtMs: now},
+              lastLogicalInput: {control, logicalInput, sampledAtMs: now},
             })
         }
         if (render) actorRenderer.render(actor, now)
@@ -286,7 +286,7 @@ export function createLushActorHook({
           values: reportState.values,
           change_rates: reportState.changeRates,
           control,
-          input,
+          input: logicalInput,
         }
         if (estimatedServerMinusClientMs !== null) {
           payload.position_server_timestamp_ms = now + estimatedServerMinusClientMs
@@ -316,7 +316,7 @@ export function createLushActorHook({
         return entries
       }
 
-      function buttonSetBindings(control) {
+      function physicalInputBindings(control) {
         const set = Object.hasOwn(control, "button_set") ? control.button_set : "arrows"
         if (set === null) return []
         const presets = {
@@ -360,13 +360,13 @@ export function createLushActorHook({
           .map(value => `key:${value}`))]
       }
 
-      function keyboardPhysicalKey(event) {
+      function keyIdentity(event) {
         if (typeof event.code === "string" && event.code.length > 0) return `code:${event.code}`
         if (typeof event.key === "string" && event.key.length > 0) return `key:${event.key}`
         return null
       }
 
-      function activeButtonIdentities(keys = heldKeys, buttons = heldMouseButtons) {
+      function activePhysicalInputs(keys = heldKeys, buttons = heldMouseButtons) {
         const identities = []
         for (const event of keys.values()) identities.push(...keyboardIdentities(event))
         return new Set([
@@ -375,11 +375,11 @@ export function createLushActorHook({
         ])
       }
 
-      function vectorFractions(actor, vectorName, control, active = activeButtonIdentities(), blocked = new Set()) {
+      function vectorFractions(actor, vectorName, control, active = activePhysicalInputs(), blocked = new Set()) {
         const members = actorAdapter.getVectors(actor)?.[vectorName]
         if (!members) return null
         const fractions = Object.fromEntries(members.map(member => [member, 0]))
-        const bindings = buttonSetBindings(control)
+        const bindings = physicalInputBindings(control)
         for (const identity of active) {
           if (blocked.has(identity)) continue
           for (const binding of bindings) {
@@ -391,13 +391,13 @@ export function createLushActorHook({
         return fractions
       }
 
-      function scalarRate(actor, attribute, control, active = activeButtonIdentities(), blocked = new Set()) {
+      function scalarRate(actor, attribute, control, active = activePhysicalInputs(), blocked = new Set()) {
         const base = actorAdapter.getChangeRateBases(actor)?.[attribute]
         if (!Number.isFinite(base)) return null
         let fraction = 0
         for (const identity of active) {
           if (blocked.has(identity)) continue
-          for (const binding of buttonSetBindings(control)) {
+          for (const binding of physicalInputBindings(control)) {
             if (binding.identity === identity && binding.dimension === undefined && binding.dimensionIndex === undefined) {
               fraction += binding.amount
             }
@@ -406,7 +406,7 @@ export function createLushActorHook({
         return fraction * base
       }
 
-      function sendKeyboardState({resume = false, waitForFreshPress = false, onlyActor = null} = {}) {
+      function updateLogicalInputsFromHeldState({resume = false, waitForFreshPress = false, onlyActor = null} = {}) {
         for (const {actor, control, name} of controlEntries()) {
           if (onlyActor && actor !== onlyActor) continue
           const availabilityKey = `${actor}:${name}`
@@ -425,39 +425,39 @@ export function createLushActorHook({
           for (const input of control.inputs) {
             if (input.actor !== actor) continue
             if (input.kind === "vector") {
-              const fractions = vectorFractions(actor, input.name, control, activeButtonIdentities(), blocked)
+              const fractions = vectorFractions(actor, input.name, control, activePhysicalInputs(), blocked)
               if (!fractions) continue
-              reportControlInput(actor, name, {kind: "vector", name: input.name, fractions})
+              reportLogicalInput(actor, name, {kind: "vector", name: input.name, fractions})
             } else if (input.kind === "attribute") {
-              const change_rate = scalarRate(actor, input.name, control, activeButtonIdentities(), blocked)
+              const change_rate = scalarRate(actor, input.name, control, activePhysicalInputs(), blocked)
               if (change_rate === null) continue
-              reportControlInput(actor, name, {kind: "attribute", name: input.name, change_rate})
+              reportLogicalInput(actor, name, {kind: "attribute", name: input.name, change_rate})
             }
           }
         }
       }
 
-      function refreshActiveInputs(nowMs) {
+      function refreshActiveLogicalInputs(nowMs) {
         if (destroyed) return
-        for (const {actor, control, input} of activeInputs.values()) {
+        for (const {actor, control, logicalInput} of activeLogicalInputs.values()) {
           const configured = actorAdapter.getControls(actor)?.[control]
           if (!configured || configured.enabled === false) continue
-          const active = input.kind === "vector"
-            ? Object.values(input.fractions || {}).some(fraction => fraction !== 0)
-            : input.kind === "attribute" && input.change_rate !== 0
+          const active = logicalInput.kind === "vector"
+            ? Object.values(logicalInput.fractions || {}).some(fraction => fraction !== 0)
+            : logicalInput.kind === "attribute" && logicalInput.change_rate !== 0
           if (active) {
-            dispatchInput("input", control, input, actor,
+            dispatchLogicalInput("logicalInput", control, logicalInput, actor,
               {phase: "frame", report: false, render: false, nowMs})
           }
         }
       }
 
-      function hasActiveInputs() {
-        for (const {actor, control, input} of activeInputs.values()) {
+      function hasActiveLogicalInputs() {
+        for (const {actor, control, logicalInput} of activeLogicalInputs.values()) {
           const configured = actorAdapter.getControls(actor)?.[control]
           if (!configured || configured.enabled === false) continue
-          if (input.kind === "vector" && Object.values(input.fractions || {}).some(fraction => fraction !== 0)) return true
-          if (input.kind === "attribute" && input.change_rate !== 0) return true
+          if (logicalInput.kind === "vector" && Object.values(logicalInput.fractions || {}).some(fraction => fraction !== 0)) return true
+          if (logicalInput.kind === "attribute" && logicalInput.change_rate !== 0) return true
         }
         return false
       }
@@ -468,48 +468,48 @@ export function createLushActorHook({
           const key = `${actor}:${name}`
           const enabled = control.enabled !== false
           const wasEnabled = controlAvailability.get(key)
-          const bindings = JSON.stringify(buttonSetBindings(control))
+          const bindings = JSON.stringify(physicalInputBindings(control))
           const previousBindings = keyboardBindings.get(key)
           controlAvailability.set(key, enabled)
           keyboardBindings.set(key, bindings)
           if (enabled && wasEnabled === false) {
-            sendKeyboardState({
+            updateLogicalInputsFromHeldState({
               resume: control.resume_held_keys !== false,
               waitForFreshPress: control.resume_held_keys === false,
               onlyActor: actor,
             })
           } else if (enabled && previousBindings !== undefined && previousBindings !== bindings) {
-            sendKeyboardState({onlyActor: actor})
+            updateLogicalInputsFromHeldState({onlyActor: actor})
           }
         }
       }
 
-      function keyboardEventKey(event) {
-        const physicalKey = keyboardPhysicalKey(event)
+      function matchesKeyEvent(event) {
+        const key = keyIdentity(event)
         const identities = keyboardIdentities(event)
-        return (physicalKey !== null && heldKeys.has(physicalKey)) || controlEntries().some(({control}) =>
-          buttonSetBindings(control).some(binding => identities.includes(binding.identity)))
+        return (key !== null && heldKeys.has(key)) || controlEntries().some(({control}) =>
+          physicalInputBindings(control).some(binding => identities.includes(binding.identity)))
       }
 
       function onKeyDown(event) {
-        if (!keyboardControlName || !keyboardEventKey(event)) return
+        if (!keyboardControlName || !matchesKeyEvent(event)) return
         if (event.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "")) return
-        const physicalKey = keyboardPhysicalKey(event)
-        if (physicalKey === null || heldKeys.has(physicalKey)) return
-        heldKeys.set(physicalKey, {key: event.key, code: event.code})
-        sendKeyboardState()
+        const key = keyIdentity(event)
+        if (key === null || heldKeys.has(key)) return
+        heldKeys.set(key, {key: event.key, code: event.code})
+        updateLogicalInputsFromHeldState()
       }
 
       function onKeyUp(event) {
-        if (!keyboardControlName || !keyboardEventKey(event)) return
-        const physicalKey = keyboardPhysicalKey(event)
-        const held = physicalKey === null ? null : heldKeys.get(physicalKey)
-        heldKeys.delete(physicalKey)
+        if (!keyboardControlName || !matchesKeyEvent(event)) return
+        const key = keyIdentity(event)
+        const held = key === null ? null : heldKeys.get(key)
+        if (key !== null) heldKeys.delete(key)
         const releasedIdentities = new Set([...keyboardIdentities(event), ...(held ? keyboardIdentities(held) : [])])
         for (const blocked of blockedHeldKeys.values()) {
           for (const identity of releasedIdentities) blocked.delete(identity)
         }
-        sendKeyboardState()
+        updateLogicalInputsFromHeldState()
       }
 
       function canonicalMouseButton(button) {
@@ -521,7 +521,7 @@ export function createLushActorHook({
 
       function mouseButtonIsBound(button) {
         const identity = `mouse_button:${button}`
-        return controlEntries().some(({control}) => buttonSetBindings(control).some(binding => binding.identity === identity))
+        return controlEntries().some(({control}) => physicalInputBindings(control).some(binding => binding.identity === identity))
       }
 
       function onMouseDown(event) {
@@ -529,7 +529,7 @@ export function createLushActorHook({
         const button = canonicalMouseButton(event.button)
         if (!button || !mouseButtonIsBound(button) || heldMouseButtons.has(button)) return
         heldMouseButtons.add(button)
-        sendKeyboardState()
+        updateLogicalInputsFromHeldState()
       }
 
       function onMouseUp(event) {
@@ -538,14 +538,14 @@ export function createLushActorHook({
         if (!button || (!heldMouseButtons.has(button) && !mouseButtonIsBound(button))) return
         heldMouseButtons.delete(button)
         for (const blocked of blockedHeldKeys.values()) blocked.delete(`mouse_button:${button}`)
-        sendKeyboardState()
+        updateLogicalInputsFromHeldState()
       }
 
       function onWindowBlur() {
         heldKeys.clear()
         heldMouseButtons.clear()
         for (const blocked of blockedHeldKeys.values()) blocked.clear()
-        sendKeyboardState()
+        updateLogicalInputsFromHeldState()
       }
 
       function controlConfig(name, type) {
@@ -620,7 +620,7 @@ export function createLushActorHook({
       }
 
       function triggerControl(name) {
-        return dispatchInput("trigger", name, null)
+        return dispatchLogicalInput("trigger", name, null)
       }
 
       function applyTriggerControl(name) {
@@ -653,7 +653,7 @@ export function createLushActorHook({
         if (!result.accepted) return false
         actorRenderer.render(actor, now)
         if (publicWindow) publishActorState(publicWindow, root, actor, time => actorAdapter.getState(actor, time), {
-          lastInput: {control: name, inputIndex, sampledAtMs: now},
+          lastLogicalInput: {control: name, inputIndex, sampledAtMs: now},
         })
         pushControlEvent("lush:control_trigger", {
           control: name,
@@ -714,7 +714,7 @@ export function createLushActorHook({
       }
 
       function pointerControl(name, movement) {
-        return dispatchInput("pointer", name, movement)
+        return dispatchLogicalInput("pointer", name, movement)
       }
 
       function applyPointerControl(name, movement) {
@@ -743,7 +743,7 @@ export function createLushActorHook({
           if (payloadValue) {
             actorRenderer.render(input.actor, now)
             if (publicWindow) publishActorState(publicWindow, root, input.actor, time => actorAdapter.getState(input.actor, time), {
-              lastInput: {control: name, inputIndex: index, sampledAtMs: now},
+              lastLogicalInput: {control: name, inputIndex: index, sampledAtMs: now},
             })
           }
         }
@@ -859,7 +859,7 @@ export function createLushActorHook({
         lastActorReports.clear()
         heldKeys.clear()
         heldMouseButtons.clear()
-        activeInputs.clear()
+        activeLogicalInputs.clear()
         blockedHeldKeys.clear()
         controlAvailability.clear()
         keyboardBindings.clear()
@@ -887,7 +887,7 @@ export function createLushActorHook({
         actorAdapter,
         actorRenderer,
         reportActorSample,
-        reportControlInput,
+        reportLogicalInput,
       }
       rootCleanups.set(root, cleanup)
       root.addEventListener("click", onClick)
@@ -903,7 +903,7 @@ export function createLushActorHook({
             return Boolean(controlConfig(name, type))
           },
           trigger: triggerControl,
-          input: (name, actor, input) => reportControlInput(actor, name, input),
+          logicalInput: (name, actor, logicalInput) => reportLogicalInput(actor, name, logicalInput),
           pointer: pointerControl,
         })
       }

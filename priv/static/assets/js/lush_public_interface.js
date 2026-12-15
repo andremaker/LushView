@@ -23,7 +23,7 @@ export function installLushPublicInterface(windowRef = globalThis.window) {
       config: entry.config,
       server: entry.server,
       controls: entry.controls,
-      lastInput: entry.lastInput,
+      lastLogicalInput: entry.lastLogicalInput,
     })
   }
 
@@ -102,8 +102,8 @@ export function installLushPublicInterface(windowRef = globalThis.window) {
       trigger(name, {within} = {}) {
         return routeControl("trigger", name, [], within)
       },
-      input(name, actor, input, {within} = {}) {
-        return routeControl("input", name, [actor, input], within)
+      logicalInput(name, actor, logicalInput, {within} = {}) {
+        return routeControl("logicalInput", name, [actor, logicalInput], within)
       },
       pointer(name, movement, {within} = {}) {
         return routeControl("pointer", name, [movement], within)
@@ -154,14 +154,14 @@ export function publishActorState(windowRef, root, actorName, readState, details
       config: {},
       server: {},
       controls: {},
-      lastInput: null,
+      lastLogicalInput: null,
     }
     actors.set(actorName, entry)
   }
 
   if (typeof readState === "function") entry.readState = readState
   entry.state = entry.readState?.(performance.now()) ?? entry.state
-  for (const key of ["config", "server", "controls", "lastInput"]) {
+  for (const key of ["config", "server", "controls", "lastLogicalInput"]) {
     if (Object.hasOwn(details, key)) entry[key] = copy(details[key])
   }
 

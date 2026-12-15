@@ -430,12 +430,12 @@ function bindingRoot(elements) {
     assert.deepEqual(publicActor.config.boundaries, {x: [0, 10]})
     assert.equal(publicActor.server.sample.sampled_at_ms, 1000)
     assert.equal(publicUpdates.length, 1)
-    assert.equal(hook._lushActor.reportControlInput("pilot", "arrows", {
+    assert.equal(hook._lushActor.reportLogicalInput("pilot", "arrows", {
       kind: "vector", name: "movement", fractions: {x: 1},
     }), true)
     const updatedActor = publicInterface.actors.get("pilot", {within: root})
     assert.equal(updatedActor.state.changeRates.x, 6)
-    assert.equal(updatedActor.lastInput.control, "arrows")
+    assert.equal(updatedActor.lastLogicalInput.control, "arrows")
     assert.equal(publicUpdates.length, 2,
       "local control changes also notify public interface subscribers")
     unsubscribe()

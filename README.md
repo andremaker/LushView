@@ -244,27 +244,26 @@ through each step.
 
 ## Intercept control inputs
 
-Pass `beforeInput` when creating the browser hook to inspect, change, or reject
-an input before LushView applies it locally. Accepted input changes are also
-reported to the server:
+Pass `beforeLogicalInput` when creating the browser hook to inspect, change, or
+reject a logical input before LushView applies it locally. Accepted logical
+input changes are also reported to the server:
 
 ```js
 Hooks.LushActor = createLushActorHook({
-  beforeInput({control, value}) {
+  beforeLogicalInput({control, logicalInput}) {
     if (control === "movement" && menuOpen) return false
-    return value
+    return logicalInput
   },
 })
 ```
 
-The callback runs synchronously and receives the control name, `value`, `source`,
-`phase`, `actor`, and LiveView `root`. Return the input value to continue, a
-modified value to change it, or `false` to reject it. `source` identifies the
-control operation: `"input"`, `"pointer"`, or `"trigger"`; a trigger has a
-`null` value and can be accepted or rejected. `phase` is `"change"` for an
-input update and `"frame"` when Lush reapplies the latest nonzero input from
-its animation-frame loop. Frame callbacks update local actor state without
-sending a LiveView event. Input commands remain active until replaced, usually
-by a zero vector or zero rate. Physical key events only change keyboard command
-state; they are not the input command itself. Pointer inputs may be batched
-before they are sent to the server.
+The callback runs synchronously and receives `control`, `logicalInput`,
+`source`, `phase`, `actor`, and LiveView `root`. Return the logical input to
+continue, a modified logical input to change it, or `false` to reject it.
+`source` identifies the logical-input, pointer, or trigger operation; a trigger
+has a `null` logical input. `phase` is `"change"` for an update and `"frame"`
+when Lush reapplies the latest nonzero logical input from its animation-frame
+loop. Frame callbacks update local actor state without sending a LiveView event.
+Logical inputs remain active until replaced, usually by a zero vector or zero
+rate. Physical keyboard and mouse events update that logical-input state;
+pointer coordinates may be batched before they are sent to the server.

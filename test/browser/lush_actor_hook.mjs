@@ -189,7 +189,7 @@ function captureTimeouts() {
       "periodic reports carry the pre-snap logical target during recovery")
 
     now = 1850
-    assert.equal(hook._lushActor.reportControlInput("pilot", "move", {
+    assert.equal(hook._lushActor.reportLogicalInput("pilot", "move", {
       kind: "attribute", name: "x", change_rate: 20,
     }), true)
     assert.deepEqual(pushed.at(-1).payload.values, {x: 10, y: 20},
@@ -857,12 +857,12 @@ console.log("Lush actor hook, actor snapshots, and cleanup checks passed")
     pushEvent(name, payload, callback) { pushed.push({name, payload}); callback?.({accepted: true}) },
   }
   const lifecycle = createLushActorHook({
-    beforeInput(context) {
+    beforeLogicalInput(context) {
       seen.push(context)
       if (reject) return false
-      if (context.source === "input") return {...context.value, fractions: {x: 0, y: 1}}
+      if (context.source === "logicalInput") return {...context.logicalInput, fractions: {x: 0, y: 1}}
       if (context.source === "pointer") return {point: [10, 80]}
-      return context.value
+      return context.logicalInput
     },
   })
   try {
@@ -933,10 +933,10 @@ console.log("Lush actor hook, actor snapshots, and cleanup checks passed")
   globalThis.cancelAnimationFrame = () => { frameCallback = null }
   const calls = []
   const lifecycle = createLushActorHook({onActorState(_actor, state) { actorStates.push(state) },
-    beforeInput({control, value, phase}) {
+    beforeLogicalInput({control, logicalInput, phase}) {
       calls.push({control, phase})
-      if (phase === "frame" && value.kind === "vector") return {...value, fractions: {x: 1, y: 0}}
-      return value
+      if (phase === "frame" && logicalInput.kind === "vector") return {...logicalInput, fractions: {x: 1, y: 0}}
+      return logicalInput
     }})
   try {
     lifecycle.mounted.call(hook)
@@ -967,7 +967,7 @@ console.log("Lush actor hook, actor snapshots, and cleanup checks passed")
     releaseFrame?.(now + 16)
     assert.deepEqual(calls, [], "release clears the held command so subsequent frames do not refresh it")
 
-    hook._lushActor.reportControlInput("car", "drive", {
+    hook._lushActor.reportLogicalInput("car", "drive", {
       kind: "vector", name: "direction", fractions: {x: 0, y: -1},
     })
     calls.length = 0
