@@ -891,7 +891,7 @@ console.log("Lush actor hook, actor snapshots, and cleanup checks passed")
     assert.equal(windowRef.LushView.controls.trigger("cycle", {within: root}), true)
     assert.equal(windowRef.LushView.actors.get("pilot", {within: root}).state.courseId, "cycle-1")
     assert.equal(pushed.filter(event => event.name === "lush:control_trigger").length, 1)
-    assert.deepEqual(seen.map(item => item.source), ["input", "pointer", "trigger"])
+    assert.deepEqual(seen.map(item => item.source), ["logicalInput", "pointer", "trigger"])
     assert.ok(seen.every(item => item.root === root))
 
     reject = true

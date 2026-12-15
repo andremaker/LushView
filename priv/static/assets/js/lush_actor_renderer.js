@@ -18,14 +18,16 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
   const activeActors = new Set()
   let elementsByActor = new Map()
   let compositionsByActor = new Map()
+  let mutationObserver = null
 
   function viewOwner(element) {
     return element?.closest?.("[data-phx-session], [data-phx-main]") ?? null
   }
 
   function boundElements() {
-    const elements = root.matches?.("[data-lush-actor]") ? [root] : []
-    elements.push(...root.querySelectorAll("[data-lush-actor]"))
+    const selector = "[data-lush-actor], [data-lush-bindings], [data-lush-compositions]"
+    const elements = root.matches?.("[data-lush-actor]") || root.matches?.("[data-lush-compositions]") ? [root] : []
+    elements.push(...root.querySelectorAll(selector))
     return [...new Set(elements)]
   }
 
@@ -47,14 +49,18 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
     for (const entry of entries) {
       const {element, actor, bindings = {}, compositions = {}} = entry || {}
       if (!element || element.isConnected === false || (root.contains && !root.contains(element)) ||
-          viewOwner(element) !== rootOwner || typeof actor !== "string" || !actor) continue
-      if (!elementsByActor.has(actor)) elementsByActor.set(actor, new Map())
-      elementsByActor.get(actor).set(element, bindings)
+          viewOwner(element) !== rootOwner) continue
+      if (typeof actor === "string" && actor) {
+        if (!elementsByActor.has(actor)) elementsByActor.set(actor, new Map())
+        elementsByActor.get(actor).set(element, bindings)
+      }
       for (const [target, parts] of Object.entries(compositions)) {
         if (!Array.isArray(parts)) continue
         const dependencies = parts.filter(part => part && typeof part === "object" && part.actor)
         const composed = {element, target, parts, dependencies}
         for (const dependencyActor of new Set(dependencies.map(({actor}) => actor))) {
+          if (!elementsByActor.has(dependencyActor)) elementsByActor.set(dependencyActor, new Map())
+          if (!elementsByActor.get(dependencyActor).has(element)) elementsByActor.get(dependencyActor).set(element, {})
           if (!compositionsByActor.has(dependencyActor)) compositionsByActor.set(dependencyActor, new Set())
           compositionsByActor.get(dependencyActor).add(composed)
         }
@@ -196,10 +202,22 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
       globalThis.cancelAnimationFrame(frameHandle)
     }
     frameHandle = null
+    mutationObserver?.disconnect()
+    mutationObserver = null
     activeActors.clear()
   }
 
   rebuildRegistry()
+  const MutationObserverImpl = root.ownerDocument?.defaultView?.MutationObserver ?? globalThis.MutationObserver
+  if (typeof MutationObserverImpl === "function" && Number.isInteger(root?.nodeType)) {
+    mutationObserver = new MutationObserverImpl(() => refresh())
+    mutationObserver.observe(root, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["data-lush-actor", "data-lush-bindings", "data-lush-compositions"],
+    })
+  }
   return {render, refresh, destroy}
 }
 
@@ -242,10 +260,15 @@ export function preserveActorAttributes(from, to) {
       from.tagName !== to.tagName || (from.id && to.id && from.id !== to.id)) return false
 
   const actor = from.getAttribute?.("data-lush-actor")
-  if (!actor || to.getAttribute("data-lush-actor") !== actor) return false
+  const hasMatchingActor = actor && to.getAttribute("data-lush-actor") === actor
+  const currentCompositions = parseCompositions(from)
+  const nextCompositions = parseCompositions(to)
+  const hasMatchingCompositions = Object.keys(currentCompositions).length > 0 &&
+    JSON.stringify(currentCompositions) === JSON.stringify(nextCompositions)
+  if (!hasMatchingActor && !hasMatchingCompositions) return false
 
-  const currentBindings = parseBindings(from)
-  const nextBindings = parseBindings(to)
+  const currentBindings = hasMatchingActor ? parseBindings(from) : {}
+  const nextBindings = hasMatchingActor ? parseBindings(to) : {}
   let preserved = false
 
   for (const [attribute, binding] of Object.entries(nextBindings)) {
@@ -269,6 +292,16 @@ export function preserveActorAttributes(from, to) {
         to.getAttribute(binding.component) !== null) {
       to.setAttribute(binding.component, binding.axis, current[binding.axis])
       preserved = true
+    }
+  }
+
+  if (hasMatchingCompositions) {
+    for (const target of Object.keys(nextCompositions)) {
+      const current = from.getAttribute(target)
+      if (current !== null && to.getAttribute(target) !== null) {
+        to.setAttribute(target, current)
+        preserved = true
+      }
     }
   }
 

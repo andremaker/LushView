@@ -20,7 +20,7 @@ function boundElement(actor, bindings, attrs = {}) {
 
 function bindingRoot(elements) {
   return {querySelectorAll(selector) {
-    return selector === "[data-lush-actor]" ? elements.filter(element => element.isConnected) : []
+    return selector.includes("data-lush-actor") ? elements.filter(element => element.isConnected) : []
   }}
 }
 
@@ -153,6 +153,82 @@ function bindingRoot(elements) {
   const otherActor = boundElement("camera", {x: "cx"}, {cx: "12"})
   assert.equal(preserveActorAttributes(source, otherActor), false,
     "an element owned by another actor is not overwritten")
+
+  const composition = JSON.stringify({position: [{actor: "pilot", attribute: "x"}, " ", {value: "1"}]})
+  const composedFrom = boundElement(null, {}, {position: "14.25 1", "data-lush-compositions": composition})
+  const composedTo = boundElement(null, {}, {position: "12 1", "data-lush-compositions": composition})
+  assert.equal(preserveActorAttributes(composedFrom, composedTo), true)
+  assert.equal(composedTo.getAttribute("position"), "14.25 1",
+    "LiveView patches preserve inferred compositions without a redundant actor attribute")
+}
+
+{
+  const from = boundElement(null, {}, {
+    position: "4 5",
+    "data-lush-compositions": JSON.stringify({
+      position: [{actor: "pilot", attribute: "x"}, " ", {value: "5"}],
+    }),
+  })
+  const patched = boundElement(null, {}, {
+    position: "4 9",
+    "data-lush-compositions": JSON.stringify({
+      position: [{actor: "pilot", attribute: "x"}, " ", {value: "9"}],
+    }),
+  })
+
+  assert.equal(preserveActorAttributes(from, patched), false,
+    "a changed ordinary LiveView value changes composition metadata and is not preserved as stale actor output")
+  assert.equal(patched.getAttribute("position"), "4 9",
+    "the LiveView patch supplies the new non-Lush value")
+}
+
+{
+  let observerCallback
+  let observedOptions
+  let disconnected = false
+  class TestMutationObserver {
+    constructor(callback) { observerCallback = callback }
+    observe(_root, options) { observedOptions = options }
+    disconnect() { disconnected = true }
+  }
+
+  const elements = []
+  const root = {
+    nodeType: 1,
+    ownerDocument: {defaultView: {MutationObserver: TestMutationObserver}},
+    matches() { return false },
+    contains(element) { return elements.includes(element) && element.isConnected },
+    querySelectorAll(selector) {
+      return selector.includes("data-lush-actor") ? elements.filter(element => element.isConnected) : []
+    },
+  }
+  let value = 7
+  const inserted = boundElement("pilot", {x: "cx"}, {cx: "0"})
+  const renderer = createActorRenderer({
+    root,
+    getActorState: () => ({values: {x: value}, changeRates: {x: 0}}),
+  })
+
+  assert.deepEqual(observedOptions, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["data-lush-actor", "data-lush-bindings", "data-lush-compositions"],
+  })
+  elements.push(inserted)
+  observerCallback([{type: "childList", addedNodes: [inserted]}])
+  assert.equal(inserted.getAttribute("cx"), "7",
+    "a component inserted by a LiveView patch is registered and rendered")
+
+  elements.splice(elements.indexOf(inserted), 1)
+  inserted.isConnected = false
+  value = 11
+  observerCallback([{type: "childList", removedNodes: [inserted]}])
+  assert.equal(inserted.getAttribute("cx"), "7",
+    "a component removed by a LiveView patch is no longer rendered")
+
+  renderer.destroy()
+  assert.equal(disconnected, true, "renderer teardown disconnects its DOM observer")
 }
 
 {
@@ -373,7 +449,7 @@ function bindingRoot(elements) {
     removeEventListener(name) { listeners.delete(name) },
     contains(element) { return element === this || element === target },
     querySelectorAll(selector) {
-      if (selector === "[data-lush-actor]") return [target]
+      if (selector.includes("data-lush-actor")) return [target]
       return []
     },
     querySelector() { return null },

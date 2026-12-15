@@ -103,7 +103,16 @@ defmodule MyAppWeb.SceneLive do
 end
 ```
 
-The `actor_bindings/2` helper remains available when server-rendered binding metadata is preferred. A component receives the actor map as assigns, so it can use `@x` and `@y` as ordinary component values:
+### Automatic HEEx bindings
+
+Automatic actor binding inference through the `~L` sigil is experimental; its
+stability and compatibility are not yet confirmed. If you prefer to declare
+bindings explicitly, use `actor_bindings/2` or `composed_bindings/2` as shown
+below. These helpers remain available alongside `~L`.
+
+The `actor_bindings/2` helper declares direct attribute bindings. A component
+receives the actor map as assigns, so it can use `@x` and `@y` as ordinary
+component values:
 
 ```elixir
 import LushView, only: [actor_bindings: 2]
