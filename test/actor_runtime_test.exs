@@ -5,15 +5,43 @@ defmodule LushView.ActorRuntimeTest do
   alias LushView.ActionCourse
 
   test "attribute delta control applies once and respects boundaries" do
-    socket = controlled_actor_socket(%{yaw: %{value: 10, boundaries: {-90, 90}}}, [],
-      look: [type: :custom, inputs: [{:pilot, :attribute, :yaw}]])
+    socket =
+      controlled_actor_socket(%{yaw: %{value: 10, boundaries: {-90, 90}}}, [],
+        look: [type: :custom, inputs: [{:pilot, :attribute, :yaw}]]
+      )
+
     now = socket.private.lush_view.actors["pilot"].attributes.yaw.sampled_at
 
-    assert {:ok, socket} = ActorRuntime.apply_control_input(socket, :look, {:pilot, :attribute, :yaw}, {:delta, 7}, now)
+    assert {:ok, socket} =
+             ActorRuntime.apply_control_input(
+               socket,
+               :look,
+               {:pilot, :attribute, :yaw},
+               {:delta, 7},
+               now
+             )
+
     assert socket.private.lush_view.actors["pilot"].attributes.yaw.value == 17
-    assert {:ok, socket} = ActorRuntime.apply_control_input(socket, :look, {:pilot, :attribute, :yaw}, {:delta, 100}, now)
+
+    assert {:ok, socket} =
+             ActorRuntime.apply_control_input(
+               socket,
+               :look,
+               {:pilot, :attribute, :yaw},
+               {:delta, 100},
+               now
+             )
+
     assert socket.private.lush_view.actors["pilot"].attributes.yaw.value == 90
-    assert {:error, :invalid_delta, _} = ActorRuntime.apply_control_input(socket, :look, {:pilot, :attribute, :yaw}, {:delta, "bad"}, now)
+
+    assert {:error, :invalid_delta, _} =
+             ActorRuntime.apply_control_input(
+               socket,
+               :look,
+               {:pilot, :attribute, :yaw},
+               {:delta, "bad"},
+               now
+             )
   end
 
   test "named scalar samples match the shared browser fixture" do
@@ -699,7 +727,7 @@ defmodule LushView.ActorRuntimeTest do
     socket = put_in(socket.private.live_temp.push_events, [])
 
     assert {:halt, %{accepted: true, actor: "pilot"} = reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:actor_sample",
                %{
                  "actor" => "pilot",
@@ -831,7 +859,7 @@ defmodule LushView.ActorRuntimeTest do
     socket = ActorRuntime.attach(socket, tick_interval_ms: 250)
 
     assert {:halt, %{accepted: true, actor: "pilot", sample: _}, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:actor_sample",
                %{
                  "actor" => "pilot",
@@ -849,7 +877,7 @@ defmodule LushView.ActorRuntimeTest do
     Process.cancel_timer(socket.private.lush_view.actor_tick_timer)
 
     assert {:halt, %{accepted: false}, ^socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:actor_sample",
                %{
                  "actor" => "not-configured",
@@ -921,7 +949,11 @@ defmodule LushView.ActorRuntimeTest do
         actors: [pilot: [attributes: %{x: %{value: 0}}]]
       )
 
-    assert [["lush:actor_snapshot", snapshot]] = Phoenix.LiveView.Utils.get_push_events(socket)
+    assert [
+             ["lush:actor_runtime_initialized", %{session: _}],
+             ["lush:actor_snapshot", snapshot]
+           ] = Phoenix.LiveView.Utils.get_push_events(socket)
+
     assert snapshot.actor_tick_interval_ms == 250
   end
 
@@ -951,7 +983,11 @@ defmodule LushView.ActorRuntimeTest do
         ]
       )
 
-    assert [["lush:actor_snapshot", snapshot]] = Phoenix.LiveView.Utils.get_push_events(socket)
+    assert [
+             ["lush:actor_runtime_initialized", %{session: _}],
+             ["lush:actor_snapshot", snapshot]
+           ] = Phoenix.LiveView.Utils.get_push_events(socket)
+
     assert snapshot.actor == "pilot"
     assert snapshot.values == %{"x" => 4, "y" => 5}
     assert snapshot.change_rates == %{"x" => 2, "y" => 0}
@@ -960,13 +996,15 @@ defmodule LushView.ActorRuntimeTest do
     assert snapshot.vectors == %{"position" => ["x", "y"]}
     assert snapshot.reconciliation == :client_responsive
 
+    serial = socket.private.lush_view.actors["pilot"].serial
+
     assert snapshot.controls == %{
              "direction_keys" => %{
                type: "keyboard",
                button_set: "arrows",
                enabled: false,
                resume_held_keys: false,
-               inputs: [%{actor: "pilot", kind: "vector", name: "position"}]
+               inputs: [%{actor: "pilot", serial: serial, kind: "vector", name: "position"}]
              }
            }
   end
@@ -1004,7 +1042,12 @@ defmodule LushView.ActorRuntimeTest do
         ]
       )
 
-    assert [["lush:actor_snapshot", snapshot]] = Phoenix.LiveView.Utils.get_push_events(socket)
+    assert [
+             ["lush:actor_runtime_initialized", %{session: _}],
+             ["lush:actor_snapshot", snapshot]
+           ] = Phoenix.LiveView.Utils.get_push_events(socket)
+
+    serial = socket.private.lush_view.actors["pilot"].serial
 
     assert snapshot.controls == %{
              "move" => %{
@@ -1015,21 +1058,21 @@ defmodule LushView.ActorRuntimeTest do
                ],
                enabled: true,
                resume_held_keys: true,
-               inputs: [%{actor: "pilot", kind: "vector", name: "position"}]
+               inputs: [%{actor: "pilot", serial: serial, kind: "vector", name: "position"}]
              },
              "fade" => %{
                type: "keyboard",
                button_set: [%{key: "Space", amount: 0.25}],
                enabled: true,
                resume_held_keys: true,
-               inputs: [%{actor: "pilot", kind: "attribute", name: "opacity"}]
+               inputs: [%{actor: "pilot", serial: serial, kind: "attribute", name: "opacity"}]
              },
              "generic" => %{
                type: "keyboard",
                button_set: nil,
                enabled: true,
                resume_held_keys: true,
-               inputs: [%{actor: "pilot", kind: "attribute", name: "opacity"}]
+               inputs: [%{actor: "pilot", serial: serial, kind: "attribute", name: "opacity"}]
              }
            }
   end
@@ -1062,7 +1105,11 @@ defmodule LushView.ActorRuntimeTest do
         ]
       )
 
-    assert [["lush:actor_snapshot", snapshot]] = Phoenix.LiveView.Utils.get_push_events(socket)
+    assert [
+             ["lush:actor_runtime_initialized", %{session: _}],
+             ["lush:actor_snapshot", snapshot]
+           ] = Phoenix.LiveView.Utils.get_push_events(socket)
+
     control = snapshot.controls["sequence"]
     assert control.input_index == 0
     assert is_binary(control.course_id_prefix)
@@ -1072,7 +1119,7 @@ defmodule LushView.ActorRuntimeTest do
     sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, first_reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{"control" => "sequence", "input_index" => 1},
                socket,
@@ -1088,7 +1135,7 @@ defmodule LushView.ActorRuntimeTest do
     assert Keyword.fetch!(hd(hd(first.steps).actions).factors, :target) == 20
 
     assert {:halt, second_reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{"control" => "sequence", "input_index" => 2},
                socket,
@@ -1101,7 +1148,7 @@ defmodule LushView.ActorRuntimeTest do
     assert Keyword.fetch!(hd(hd(second.steps).actions).factors, :target) == 40
 
     assert {:halt, replay_reply, unchanged} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{"control" => "sequence", "input_index" => 2},
                socket,
@@ -1113,7 +1160,7 @@ defmodule LushView.ActorRuntimeTest do
     assert unchanged.private.lush_view.actors["pilot"].active_course.id == second.id
 
     assert {:halt, malformed_reply, unchanged} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{
                  "control" => "sequence",
@@ -1130,7 +1177,7 @@ defmodule LushView.ActorRuntimeTest do
     assert unchanged.private.lush_view.actors["pilot"].active_course.id == second.id
 
     assert {:halt, injected_reply, unchanged} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{
                  "control" => "sequence",
@@ -1146,7 +1193,7 @@ defmodule LushView.ActorRuntimeTest do
     assert unchanged.private.lush_view.actors["pilot"].active_course.id == second.id
 
     assert {:halt, gap_reply, with_gap} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{"control" => "sequence", "input_index" => 4},
                socket,
@@ -1192,7 +1239,7 @@ defmodule LushView.ActorRuntimeTest do
     sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{
                  "control" => "motion",
@@ -1254,7 +1301,7 @@ defmodule LushView.ActorRuntimeTest do
     sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, reply, unchanged} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{
                  "control" => "motion",
@@ -1306,7 +1353,7 @@ defmodule LushView.ActorRuntimeTest do
     sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{
                  "control" => "motion",
@@ -1370,7 +1417,7 @@ defmodule LushView.ActorRuntimeTest do
     sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{
                  "control" => "motion",
@@ -1440,7 +1487,7 @@ defmodule LushView.ActorRuntimeTest do
     sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, pending_reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{
                  "control" => "motion",
@@ -1457,7 +1504,7 @@ defmodule LushView.ActorRuntimeTest do
     assert pending_reply.pending
 
     assert {:halt, latest_reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{"control" => "motion", "input_index" => 2},
                socket,
@@ -1512,7 +1559,7 @@ defmodule LushView.ActorRuntimeTest do
     sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, first_reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{
                  "control" => "motion",
@@ -1529,7 +1576,7 @@ defmodule LushView.ActorRuntimeTest do
     assert first_reply.pending
 
     assert {:halt, second_reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{
                  "control" => "motion",
@@ -1601,7 +1648,7 @@ defmodule LushView.ActorRuntimeTest do
     sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, first_reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{
                  "control" => "motion",
@@ -1618,7 +1665,7 @@ defmodule LushView.ActorRuntimeTest do
     assert first_reply.pending
 
     assert {:halt, second_reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{
                  "control" => "motion",
@@ -1732,7 +1779,7 @@ defmodule LushView.ActorRuntimeTest do
       sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
       assert {:halt, reply, socket} =
-               ActorRuntime.handle_event_at(
+               handle_event_at(
                  "lush:control_trigger",
                  %{
                    "control" => "motion",
@@ -1786,7 +1833,7 @@ defmodule LushView.ActorRuntimeTest do
     _initial_pushes = Phoenix.LiveView.Utils.get_push_events(socket)
 
     assert {:halt, reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_trigger",
                %{
                  "control" => "motion",
@@ -1886,7 +1933,12 @@ defmodule LushView.ActorRuntimeTest do
       )
 
     sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
-    [["lush:actor_snapshot", snapshot]] = Phoenix.LiveView.Utils.get_push_events(socket)
+
+    [
+      ["lush:actor_runtime_initialized", %{session: _}],
+      ["lush:actor_snapshot", snapshot]
+    ] = Phoenix.LiveView.Utils.get_push_events(socket)
+
     control = snapshot.controls["pointer"]
     assert control.type == "mousemove"
     assert control.mode == "target"
@@ -1894,7 +1946,7 @@ defmodule LushView.ActorRuntimeTest do
     assert is_binary(control.course_id_prefix)
 
     assert {:halt, reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_pointer",
                %{"control" => "pointer", "input_index" => 1, "point" => [80, 99]},
                socket,
@@ -1953,7 +2005,11 @@ defmodule LushView.ActorRuntimeTest do
         ]
       )
 
-    [["lush:actor_snapshot", snapshot]] = Phoenix.LiveView.Utils.get_push_events(socket)
+    [
+      ["lush:actor_runtime_initialized", %{session: _}],
+      ["lush:actor_snapshot", snapshot]
+    ] = Phoenix.LiveView.Utils.get_push_events(socket)
+
     pointer_control = snapshot.controls["pointer"]
     assert pointer_control.mode == "displacement"
     assert pointer_control.input_index == 0
@@ -1974,7 +2030,7 @@ defmodule LushView.ActorRuntimeTest do
              )
 
     assert {:halt, reply, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_pointer",
                %{"control" => "pointer", "input_index" => 1, "delta" => [50, -30]},
                socket,
@@ -2013,7 +2069,7 @@ defmodule LushView.ActorRuntimeTest do
     sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, rejected, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_pointer",
                %{"control" => "pointer", "input_index" => 1, "delta" => [1, 1]},
                socket,
@@ -2024,7 +2080,7 @@ defmodule LushView.ActorRuntimeTest do
     assert rejected.reason == :invalid_pointer_coordinates
 
     assert {:halt, accepted, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_pointer",
                %{"control" => "pointer", "input_index" => 1, "point" => [20, 30]},
                socket,
@@ -2034,7 +2090,7 @@ defmodule LushView.ActorRuntimeTest do
     assert accepted.accepted
 
     assert {:halt, stale, unchanged} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:control_pointer",
                %{"control" => "pointer", "input_index" => 1, "point" => [40, 50]},
                socket,
@@ -2279,7 +2335,7 @@ defmodule LushView.ActorRuntimeTest do
     sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, %{accepted: true, actor: "pilot", sample: _}, socket} =
-             ActorRuntime.handle_event_at(
+             handle_event_at(
                "lush:actor_sample",
                %{
                  "actor" => "pilot",
@@ -2301,6 +2357,40 @@ defmodule LushView.ActorRuntimeTest do
     actor = socket.private.lush_view.actors["pilot"]
     assert actor.attributes.x.change_rate == 10
     assert actor.attributes.y.change_rate == 0
+  end
+
+  # Supply the same instance identity a browser receives in the initial snapshot.
+  defp handle_event_at(event, params, socket, now) do
+    runtime = socket.private.lush_view
+    control_name = Map.get(params, "control")
+
+    control =
+      Enum.find_value(runtime.controls, fn {name, control} ->
+        if to_string(name) == control_name, do: control
+      end)
+
+    actor =
+      case event do
+        "lush:actor_sample" ->
+          Map.get(params, "actor")
+
+        "lush:control_trigger" ->
+          courses = Map.get(control || %{}, :courses, [])
+          index = Map.get(params, "input_index")
+
+          if is_integer(index) and index > 0 and courses != [] do
+            elem(Enum.at(courses, rem(index - 1, length(courses))), 0)
+          end
+
+        "lush:control_pointer" ->
+          case Map.get(control || %{}, :inputs, []) do
+            [input | _] -> elem(input, 0)
+            _ -> nil
+          end
+      end
+
+    serial = get_in(runtime, [:actors, actor, :serial])
+    ActorRuntime.handle_event_at(event, Map.put_new(params, "serial", serial), socket, now)
   end
 
   defp actor_socket(attributes, options \\ []) do

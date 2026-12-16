@@ -32,3 +32,17 @@
 - Detect component calls that pass actor-backed values to components that do not use `~L`.
 - Investigate intermediate-variable provenance and derived expressions.
 - Verify compatibility with every supported Phoenix LiveView version.
+
+## Explicit actor lifecycle authority
+
+- Configure lifecycle authority independently of attribute prediction, action
+  execution and reconciliation policies. Default to server authority.
+- Explicitly support browser creation and destruction for client-authoritative
+  actors. Reject operations outside the configured authority atomically with a
+  descriptive warning.
+- Applying an authoritative synchronization event does not violate lifecycle
+  authority. Server-authoritative actors may still predict attributes and execute
+  actions in the browser.
+- Define whether client-authoritative actors survive server runtime resets and
+  reconnects. Creation origin alone does not establish authority.
+- Keep speculative lifecycle reconciliation outside the library's responsibilities.

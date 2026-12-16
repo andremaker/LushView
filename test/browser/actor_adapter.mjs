@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import {createActorAdapter} from "../../priv/static/assets/js/lush_actor_runtime.js"
+import {createActorAdapter} from "./support/actor_protocol.js"
 
 const updates = []
 const adapter = createActorAdapter({onState: (actor, state, meta) => updates.push({actor, state, meta})})

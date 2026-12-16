@@ -1,8 +1,13 @@
+import {fixtureSerial, stampComposition} from "./support/actor_protocol.js"
 import assert from "node:assert/strict"
 import {mock} from "node:test"
-import {createActorAdapter} from "../../priv/static/assets/js/lush_actor_runtime.js"
-import {createActorRenderer, preserveActorAttributes} from "../../priv/static/assets/js/lush_actor_renderer.js"
-import {createLushActorHook} from "../../priv/static/assets/js/lush_actor_hook.js"
+import {createActorAdapter} from "./support/actor_protocol.js"
+import {createActorRenderer as createRuntimeRenderer, preserveActorAttributes} from "../../priv/static/assets/js/lush_actor_renderer.js"
+import {createLushActorHook} from "./support/actor_protocol.js"
+
+function createActorRenderer(options) {
+  return createRuntimeRenderer({getActorSerial: () => fixtureSerial, ...options})
+}
 
 function boundElement(actor, bindings, attrs = {}) {
   return {
@@ -10,11 +15,13 @@ function boundElement(actor, bindings, attrs = {}) {
     isConnected: true,
     attrs: new Map(Object.entries({
       "data-lush-actor": actor,
+      "data-lush-serial": fixtureSerial,
       "data-lush-bindings": JSON.stringify(bindings),
       ...attrs,
+      ...(attrs["data-lush-compositions"] ? {"data-lush-compositions": stampComposition(attrs["data-lush-compositions"])} : {}),
     })),
     getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null },
-    setAttribute(name, value) { this.attrs.set(name, String(value)) },
+    setAttribute(name, value) { this.attrs.set(name, name === "data-lush-compositions" ? stampComposition(value) : String(value)) },
   }
 }
 
@@ -213,7 +220,7 @@ function bindingRoot(elements) {
     subtree: true,
     childList: true,
     attributes: true,
-    attributeFilter: ["data-lush-actor", "data-lush-generation", "data-lush-bindings", "data-lush-compositions"],
+    attributeFilter: ["data-lush-actor", "data-lush-serial", "data-lush-bindings", "data-lush-compositions"],
   })
   elements.push(inserted)
   observerCallback([{type: "childList", addedNodes: [inserted]}])
@@ -238,6 +245,7 @@ function bindingRoot(elements) {
     isConnected: true,
     attrs: new Map([
       ["data-lush-actor", "camera"],
+      ["data-lush-serial", fixtureSerial],
       ["data-lush-bindings", JSON.stringify({
         yaw: {component: "rotation", axis: "y"},
         radius: {component: "position", axis: "z"},

@@ -63,12 +63,16 @@ Both return `{:error, reason, socket}` when the ID already exists or is
 unknown. Creation requires an initialized LushView assign. Dynamic actors use
 string keys in that assign, such as `@lush["npc/42"].x`. Destruction releases
 the actor's course and control contributions while preserving other actors and
-shared controls. Reusing an ID creates a new generation, so stale samples and
+shared controls. Reusing an ID creates a new actor instance. Stale samples and
 old template bindings cannot affect the replacement.
 
 Lifecycle operations do not mark the actor assign as changed. The application
 chooses when to update its own visibility assigns and render or remove elements
 through LiveView. A template can consume the actor through `~L` after creation.
+If an element remains visible after its actor is destroyed, guard any later
+reads of that actor in the template. An unrelated LiveView update can render the
+template again, and the actor is no longer present in the assign. The application
+can render a fallback element or hide it through its own visibility state.
 
 ```elixir
 ~L"""
@@ -79,11 +83,33 @@ through LiveView. A template can consume the actor through `~L` after creation.
 ```
 
 The browser adapter exposes matching logical operations through
-`createActor(id, config, {nowMs})` and `removeActor(id, generation)`.
-LiveView synchronizes server-owned actors through snapshots and removal events.
-Browser lifecycle operations do not create or remove elements. Lifecycle
-operations inside action courses are deferred until the course engine supports
-instantaneous effects.
+`createActor(id, config, {nowMs})` and `removeActor(id, serial)`. These operations
+only affect the browser runtime. They do not create or remove elements.
+
+LushView assigns each instance an internal serial. Server and browser allocations
+use independent counters and separate origin namespaces. A random runtime
+session also separates identities across restarts. Applications should use
+`~L` or the binding helpers to pass actor assigns to the framework. For an
+explicit composition referring to another actor, pass its assigns as
+`{:actor, other_actor_assigns, :attribute}`. A name alone cannot identify the
+instance of another actor safely.
+
+Server creation events and ordinary snapshots are distinct. Only a creation
+event can introduce a server actor, and updates, removals, controls and replies
+must match the current instance. The browser rejects conflicting creations with
+a warning and leaves the existing actor unchanged. It also discards duplicate
+and stale creation events. A rejected creation cannot be revived by a later
+ordinary snapshot.
+
+Browser-side creation is supported. For server-authoritative actors, request
+creation or destruction from the server and wait for confirmation. Speculative
+lifecycle operations can conflict with bindings, controls, courses and other
+actors. LushView rejects identity conflicts and does not reconcile them.
+
+The LiveView connection must deliver initialization and creation events in
+order. Initialization resets browser actors and invalidates outstanding replies
+from the previous runtime. A reconnect starts a new server session. Lifecycle
+operations inside action courses remain outside the current implementation.
 
 ## Quick start
 

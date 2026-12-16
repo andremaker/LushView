@@ -14,6 +14,7 @@ defmodule LushView do
   end
 
   alias LushView.Actor
+  alias LushView.ActorSerial
   alias LushView.ActorRuntime
 
   @doc "Validates and publishes actor values in a configurable LiveView assign."
@@ -186,7 +187,7 @@ defmodule LushView do
       "data-lush-actor" => to_string(metadata.name),
       "data-lush-bindings" => JSON.encode!(bindings)
     }
-    |> maybe_generation(Map.get(metadata, :generation, 1))
+    |> put_serial(Map.get(metadata, :serial))
   end
 
   def actor_bindings(_assigns, _mapping),
@@ -196,9 +197,10 @@ defmodule LushView do
   Builds metadata for complete DOM attributes composed from literals, actor
   attributes, and values rendered by LiveView.
 
-  Parts are strings, `{:actor, attribute}`, `{:actor, actor_name, attribute}`,
-  `{:actor, actor_name, attribute, generation}`, or `{:value, value}`. The actor name in the two-element form is the actor
-  supplied by `assigns`.
+  Parts are strings, `{:actor, attribute}`, `{:actor, actor_assigns, attribute}`,
+  `{:actor, actor_name, attribute}`, `{:actor, actor_name, attribute, serial}`,
+  or `{:value, value}`. The two-element form refers to `assigns`. Pass another
+  actor's assigns to bind it without accessing its internal metadata.
   """
   def composed_bindings(assigns, compositions) when is_map(assigns) and is_map(compositions) do
     metadata = Map.get(assigns, :__lush__)
@@ -227,9 +229,8 @@ defmodule LushView do
             normalized = normalize_composition_part!(part, base_actor, attributes)
 
             if is_map(normalized) and normalized["actor"] == base_actor and
-                 not Map.has_key?(normalized, "generation") and
-                 Map.get(metadata, :generation, 1) > 1,
-               do: Map.put(normalized, "generation", metadata.generation),
+                 not Map.has_key?(normalized, "serial"),
+               do: Map.put(normalized, "serial", metadata.serial),
                else: normalized
           end)
 
@@ -253,7 +254,7 @@ defmodule LushView do
       "data-lush-actor" => base_actor,
       "data-lush-compositions" => JSON.encode!(normalized)
     }
-    |> maybe_generation(Map.get(metadata, :generation, 1))
+    |> put_serial(Map.get(metadata, :serial))
   end
 
   def composed_bindings(_assigns, _compositions),
@@ -265,10 +266,10 @@ defmodule LushView do
 
   defp actor_metadata?(_), do: false
 
-  defp maybe_generation(attrs, generation) when is_integer(generation) and generation > 1,
-    do: Map.put(attrs, "data-lush-generation", to_string(generation))
+  defp put_serial(attrs, serial) when is_binary(serial),
+    do: Map.put(attrs, "data-lush-serial", serial)
 
-  defp maybe_generation(attrs, _generation), do: attrs
+  defp put_serial(attrs, _serial), do: attrs
 
   defp normalize_composition_part!(part, _base_actor, _attributes) when is_binary(part),
     do: part
@@ -276,6 +277,24 @@ defmodule LushView do
   defp normalize_composition_part!({:actor, attribute}, base_actor, attributes) do
     attribute = normalize_actor_attribute!(attribute, attributes)
     %{"actor" => base_actor, "attribute" => Atom.to_string(attribute)}
+  end
+
+  defp normalize_composition_part!(
+         {:actor, %{__lush__: metadata}, attribute},
+         _base_actor,
+         _attributes
+       ) do
+    unless actor_metadata?(metadata) and ActorSerial.valid?(Map.get(metadata, :serial)) do
+      raise ArgumentError, "actor composition expects current LushView actor assigns"
+    end
+
+    attribute = normalize_actor_attribute!(attribute, Map.fetch!(metadata.config, :attributes))
+
+    %{
+      "actor" => to_string(metadata.name),
+      "attribute" => Atom.to_string(attribute),
+      "serial" => metadata.serial
+    }
   end
 
   defp normalize_composition_part!({:actor, actor, attribute}, _base_actor, _attributes)
@@ -287,10 +306,12 @@ defmodule LushView do
     }
   end
 
-  defp normalize_composition_part!({:actor, actor, attribute, generation}, base_actor, attributes)
-       when is_integer(generation) and generation > 0 do
+  defp normalize_composition_part!({:actor, actor, attribute, serial}, base_actor, attributes)
+       when is_binary(serial) do
+    unless ActorSerial.valid?(serial), do: raise(ArgumentError, "invalid actor serial")
+
     normalize_composition_part!({:actor, actor, attribute}, base_actor, attributes)
-    |> Map.put("generation", generation)
+    |> Map.put("serial", serial)
   end
 
   defp normalize_composition_part!({:value, value}, _base_actor, _attributes)

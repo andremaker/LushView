@@ -10,6 +10,7 @@ defmodule LushView.ActorLifecycleTest do
   use ExUnit.Case, async: true
 
   alias LushView.ActorRuntime
+  import ExUnit.CaptureLog
 
   defp socket do
     LushView.lush(
@@ -34,6 +35,7 @@ defmodule LushView.ActorLifecycleTest do
     socket = socket()
     pilot = socket.private.lush_view.actors["pilot"]
     drone = socket.private.lush_view.actors["drone"]
+    pilot_serial = pilot.serial
     socket = %{socket | assigns: %{socket.assigns | __changed__: %{}}}
 
     assert {:ok, socket} = LushView.create_actor(socket, "spark", attributes: %{x: %{value: 5}})
@@ -52,13 +54,13 @@ defmodule LushView.ActorLifecycleTest do
     assert socket.assigns.__changed__ == %{}
 
     assert Enum.any?(Phoenix.LiveView.Utils.get_push_events(socket), fn
-             ["lush:actor_removed", %{actor: "pilot", generation: 1}] -> true
+             ["lush:actor_removed", %{actor: "pilot", serial: ^pilot_serial}] -> true
              _ -> false
            end)
 
     assert {:error, :unknown_actor, ^socket} = LushView.destroy_actor(socket, "pilot")
     assert {:ok, socket} = LushView.create_actor(socket, "pilot", attributes: %{x: %{value: 42}})
-    assert socket.private.lush_view.actors["pilot"].generation == 2
+    refute socket.private.lush_view.actors["pilot"].serial == pilot_serial
     assert socket.assigns.scene["pilot"].x == 42
     assert socket.private.lush_view.actors["drone"] == drone
   end
@@ -67,14 +69,14 @@ defmodule LushView.ActorLifecycleTest do
     socket = socket()
     id = "player/" <> Integer.to_string(System.unique_integer([:positive]))
     assert {:ok, socket} = LushView.create_actor(socket, id, attributes: %{x: %{value: 1}})
+    old_serial = socket.private.lush_view.actors[id].serial
     assert {:ok, socket} = LushView.destroy_actor(socket, id)
     assert {:ok, socket} = LushView.create_actor(socket, id, attributes: %{x: %{value: 2}})
-    generation = socket.private.lush_view.actors[id].generation
-    assert generation == 3
+    refute socket.private.lush_view.actors[id].serial == old_serial
 
     report = %{
       "actor" => id,
-      "generation" => generation - 1,
+      "serial" => old_serial,
       "sampled_at_ms" => 10,
       "values" => %{"x" => 900},
       "change_rates" => %{"x" => 0}
@@ -144,21 +146,108 @@ defmodule LushView.ActorLifecycleTest do
     assert html =~ ~s(cx="12")
     assert html =~ "data-lush-compositions="
     assert html =~ "&quot;actor&quot;:&quot;player/one&quot;"
-    assert html =~ "&quot;generation&quot;:2"
+    serial = socket.private.lush_view.actors["player/one"].serial
+    assert html =~ serial
     attrs = LushView.actor_bindings(socket.assigns.scene["player/one"], %{x: "cx"})
     assert attrs["data-lush-actor"] == "player/one"
-    assert attrs["data-lush-generation"] == "2"
+    assert attrs["data-lush-serial"] == serial
 
     composed =
       LushView.composed_bindings(socket.assigns.scene["player/one"], %{
-        position: [{:actor, :x}, " ", {:actor, "other", :x, 4}]
+        position: [{:actor, :x}, " ", {:actor, "other", :x, "0:aaaaaaaaaaaaaaaaaaaaaaaa:4"}]
       })
 
     assert JSON.decode!(composed["data-lush-compositions"])["position"] == [
-             %{"actor" => "player/one", "attribute" => "x", "generation" => 2},
+             %{"actor" => "player/one", "attribute" => "x", "serial" => serial},
              " ",
-             %{"actor" => "other", "attribute" => "x", "generation" => 4}
+             %{"actor" => "other", "attribute" => "x", "serial" => "0:aaaaaaaaaaaaaaaaaaaaaaaa:4"}
            ]
+  end
+
+  test "duplicate creation warns and leaves the entire socket unchanged" do
+    socket = socket()
+
+    log =
+      capture_log(fn ->
+        assert {:error, :actor_exists, ^socket} =
+                 LushView.create_actor(socket, "pilot", attributes: %{x: %{value: 999}})
+      end)
+
+    assert log =~ ~s(rejected creation of actor "pilot")
+    assert log =~ "already in use"
+  end
+
+  test "runtime restarts fence reports from the previous session" do
+    first = socket()
+    second = socket()
+    old = first.private.lush_view.actors["pilot"].serial
+    current = second.private.lush_view.actors["pilot"].serial
+    refute old == current
+
+    report = %{
+      "actor" => "pilot",
+      "serial" => old,
+      "sampled_at_ms" => 10,
+      "values" => %{"x" => 900},
+      "change_rates" => %{"x" => 0}
+    }
+
+    assert {:halt, %{accepted: false}, ^second} =
+             ActorRuntime.handle_event_at("lush:actor_sample", report, second, 100)
+  end
+
+  test "a control request must identify the target actor instance" do
+    course = %{
+      id: "move",
+      repeat: false,
+      steps: [LushView.action(:x, add: 10, milliseconds: 1000)]
+    }
+
+    socket =
+      LushView.lush(%Phoenix.LiveView.Socket{assigns: %{__changed__: %{}}},
+        actors: [pilot: [attributes: %{x: %{value: 0}}]],
+        controls: [launch: [type: :trigger, courses: [{:pilot, course}]]]
+      )
+
+    serial = socket.private.lush_view.actors["pilot"].serial
+
+    params = %{
+      "control" => "launch",
+      "input_index" => 1,
+      "serial" => "0:aaaaaaaaaaaaaaaaaaaaaaaa:1"
+    }
+
+    assert {:halt, %{accepted: false, reason: :stale_actor}, ^socket} =
+             ActorRuntime.handle_event_at("lush:control_trigger", params, socket, 1000)
+
+    assert {:halt, %{accepted: true}, _} =
+             ActorRuntime.handle_event_at(
+               "lush:control_trigger",
+               %{params | "serial" => serial},
+               socket,
+               1000
+             )
+  end
+
+  test "actor churn keeps only active entries and a single allocation counter" do
+    socket = LushView.lush(%Phoenix.LiveView.Socket{assigns: %{__changed__: %{}}}, actors: [])
+
+    socket =
+      Enum.reduce(1..1000, socket, fn n, socket ->
+        id = "temporary/#{n}"
+        {:ok, socket} = LushView.create_actor(socket, id, attributes: %{x: %{value: n}})
+        {:ok, socket} = LushView.destroy_actor(socket, id)
+        socket
+      end)
+
+    runtime = socket.private.lush_view
+    assert runtime.actor_serial_counter == 1000
+    assert runtime.actors == %{}
+    assert runtime.actor_assign_keys == %{}
+    assert runtime.actor_control_index == %{}
+    assert runtime.actor_contribution_index == %{}
+    assert MapSet.size(runtime.actor_tick_index) == 0
+    refute Map.has_key?(runtime, :actor_generations)
   end
 
   test "the last moving actor releases the shared timer" do
@@ -210,7 +299,9 @@ defmodule LushView.ActorLifecycleTest do
             assert step["accepted"]
 
             if step["operation"] == "create" do
-              assert next.private.lush_view.actors[id].generation == step["generation"]
+              assert List.last(String.split(next.private.lush_view.actors[id].serial, ":")) ==
+                       Integer.to_string(step["counter"])
+
               assert next.assigns.lush[id].x == step["x"]
             else
               refute Map.has_key?(next.private.lush_view.actors, id)
@@ -265,7 +356,7 @@ defmodule LushView.ActorLifecycleTest do
                "lush:actor_sample",
                %{
                  "actor" => "entity/42",
-                 "generation" => 1,
+                 "serial" => socket.private.lush_view.actors["entity/42"].serial,
                  "sampled_at_ms" => 1,
                  "values" => %{"x" => 0},
                  "change_rates" => %{"x" => 10}
@@ -305,7 +396,12 @@ defmodule LushView.ActorLifecycleTest do
     assert {:halt, %{accepted: true, actor: "drone"}, socket} =
              ActorRuntime.handle_event_at(
                "lush:control_trigger",
-               %{"control" => "launch", "input_index" => 1, "revision" => 1},
+               %{
+                 "control" => "launch",
+                 "input_index" => 1,
+                 "revision" => 1,
+                 "serial" => drone.serial
+               },
                socket,
                now
              )

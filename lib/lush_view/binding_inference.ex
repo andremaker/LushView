@@ -176,14 +176,14 @@ defmodule LushView.BindingInference do
     end
   end
 
-  defp actor_part(actor, attribute, %{generation: generation}) when generation > 1,
-    do: {:actor, to_string(actor), attribute, generation}
+  defp actor_part(actor, attribute, %{serial: serial}) when is_binary(serial),
+    do: {:actor, to_string(actor), attribute, serial}
   defp actor_part(actor, attribute, _metadata), do: {:actor, to_string(actor), attribute}
 
   defp actor_bound?(parts), do: Enum.any?(parts, &(match?({:actor, _, _}, &1) or match?({:actor, _, _, _}, &1)))
   defp encode_part({:actor, actor, attribute}), do: %{"actor" => to_string(actor), "attribute" => Atom.to_string(attribute)}
-  defp encode_part({:actor, actor, attribute, generation}),
-    do: %{"actor" => to_string(actor), "attribute" => Atom.to_string(attribute), "generation" => generation}
+  defp encode_part({:actor, actor, attribute, serial}),
+    do: %{"actor" => to_string(actor), "attribute" => Atom.to_string(attribute), "serial" => serial}
   defp encode_part({:literal, value}), do: value
   defp encode_part({:value, value}), do: %{"value" => to_string(value)}
 end

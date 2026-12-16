@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import {readFileSync} from "node:fs"
-import {createActorAdapter} from "../../priv/static/assets/js/lush_actor_runtime.js"
+import {createActorAdapter} from "./support/actor_protocol.js"
 
 const parity = JSON.parse(readFileSync(new URL("../fixtures/control_input_parity.json", import.meta.url), "utf8"))
 
