@@ -174,6 +174,8 @@ export function createLushActorHook({
                 boundaries: snapshot.boundaries,
                 vectors: snapshot.vectors,
                 reconciliation: snapshot.reconciliation,
+                correction: snapshot.correction,
+                extrapolation: snapshot.extrapolation,
                 course: snapshot.course,
               },
               server: {sample: result.serverSample, sameCourse: true},
@@ -198,6 +200,8 @@ export function createLushActorHook({
                 boundaries: snapshot.boundaries,
                 vectors: snapshot.vectors,
                 reconciliation: snapshot.reconciliation,
+                correction: snapshot.correction,
+                extrapolation: snapshot.extrapolation,
                 course: snapshot.course,
               },
               server: {

@@ -83,7 +83,7 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
           return ""
         }
         hasState = true
-        if (state.changeRates?.[part.attribute] || state.courseActive === true) moving = true
+        if (state.changeRates?.[part.attribute] || state.courseActive === true || state.correctionActive === true) moving = true
         return String(value)
       }
       return ""
@@ -159,7 +159,7 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
       hasMappedBinding = true
     }
 
-    return movingBinding || (hasMappedBinding && state.courseActive === true)
+    return movingBinding || (hasMappedBinding && (state.courseActive === true || state.correctionActive === true))
   }
 
   function schedule() {

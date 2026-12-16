@@ -61,13 +61,68 @@ These callbacks are separate from LiveView's `updated()` lifecycle callback.
 
 `beforeClientCorrection` and `afterClientCorrection` run immediately before and
 after Lush applies a client-side threshold correction. Both receive the actor,
-the `effect` (currently `"snap"`), changed `attributes`, and the `before` and
+the `effect` (`"snap"` or `"correction"`), changed `attributes`, and the `before` and
 `after` states, along with the resolved `threshold`, `elapsedMs` (estimated age
 of the server sample when applied), `vectorActions`, and source `serverSample`.
 Return `false` from `beforeClientCorrection` to defer that correction for the
 current snapshot; later snapshots are still reconciled under the configured
 policy. A deferred snap is reported as `"deferred"` in `vectorActions`, and
 `afterClientCorrection` is not called for it.
+
+### Correction mode
+
+An actor can smooth incoming server corrections independently of its
+reconciliation policy. Set `correction` on the actor declaration.
+
+```elixir
+remote_player: [
+  attributes: %{x: %{value: 0}, z: %{value: 0}},
+  reconciliation: :server_authoritative,
+  correction: %{mode: :smooth, time_constant_ms: 100}
+]
+```
+
+The default is `:snap`. `correction: :smooth` uses a 100 ms time
+constant. In correction mode, each server update changes the logical target
+immediately while the rendered position converges over time. After one time
+constant, about 63% of the remaining difference has been covered. Subsequent
+updates continue from the current rendered position. Client reports use the
+logical state and retain the reconciliation policy's existing reporting behavior.
+Visual smoothing does not change server authority.
+
+The correction callbacks use `effect: "correction"` for these updates. Returning
+`false` from `beforeClientCorrection` defers the update as with a snap.
+
+### Bounded extrapolation
+
+An actor can predict from the server's reported `change_rates` for a limited
+time. Enable it independently of correction and reconciliation.
+
+```elixir
+remote_player: [
+  attributes: %{x: %{value: 0}, z: %{value: 0}},
+  reconciliation: :server_authoritative,
+  correction: :smooth,
+  extrapolation: %{max_ms: 100}
+]
+```
+
+For snapshots without an action course, LushView advances each value by its
+reported rate in units per second. Prediction stops after `max_ms` from the
+sample time. When a server clock estimate is unavailable, the limit starts on
+first receipt of that sample. Duplicate samples do not extend the limit.
+Boundaries still apply. A new sample replaces the prediction and correction
+mode can smooth the visible transition. Client reports retain the logical
+state and the configured reconciliation behavior.
+
+An action course takes precedence while present. LushView continues to run its
+steps and holds normally, and does not add a second velocity projection to
+that course. Removing the course can resume bounded prediction from the next
+sample's rates. Without `extrapolation`, existing behavior is unchanged.
+
+Interpolation and prediction have different tradeoffs. See the
+[Photon explanation](https://doc.photonengine.com/bolt/current/in-depth/interpolation-vs-extrapolation)
+for background on buffering known samples and predicting from velocity.
 
 Attach the actor runtime to a LiveView and declare an actor. This example moves `x` between two pixel positions in a repeating action course:
 

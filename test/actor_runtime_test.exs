@@ -695,7 +695,8 @@ defmodule LushView.ActorRuntimeTest do
         ]
       )
 
-    _initial_snapshot = Phoenix.LiveView.Utils.get_push_events(socket)
+    assert [["lush:actor_snapshot", _]] = initial_events =
+             Phoenix.LiveView.Utils.get_push_events(socket)
 
     assert {:halt, %{accepted: true, actor: "pilot"} = reply, socket} =
              ActorRuntime.handle_event_at(
@@ -711,11 +712,11 @@ defmodule LushView.ActorRuntimeTest do
              )
 
     assert socket.private.lush_view.actors.pilot.attributes.x.value == 20
-    assert Phoenix.LiveView.Utils.get_push_events(socket) == []
+    assert Phoenix.LiveView.Utils.get_push_events(socket) == initial_events
     refute Map.has_key?(reply, :sample)
 
     socket = ActorRuntime.advance(socket, 1_100)
-    assert Phoenix.LiveView.Utils.get_push_events(socket) == []
+    assert Phoenix.LiveView.Utils.get_push_events(socket) == initial_events
   end
 
   test "client-authoritative samples keep the configured course timeline but drive actor values" do

@@ -46,12 +46,18 @@ defmodule LushView.Actor do
     attributes = options |> Map.get(:attributes, %{}) |> normalize_attributes!(name)
     vectors = options |> Map.get(:vectors, []) |> normalize_vectors!(name, attributes)
     initial_course = Map.get(options, :initial_course)
+    correction = normalize_correction!(Map.get(options, :correction), "actors.#{name}.correction")
+
+    extrapolation =
+      normalize_extrapolation!(Map.get(options, :extrapolation), "actors.#{name}.extrapolation")
 
     normalized =
       options
-      |> Map.drop([:attributes, :vectors, :initial_course])
+      |> Map.drop([:attributes, :vectors, :initial_course, :correction, :extrapolation])
       |> Map.put(:attributes, attributes)
       |> Map.put(:vectors, vectors)
+      |> maybe_put(:correction, correction)
+      |> maybe_put(:extrapolation, extrapolation)
 
     if is_nil(initial_course) do
       normalized
@@ -63,6 +69,52 @@ defmodule LushView.Actor do
       )
     end
   end
+
+  defp normalize_correction!(nil, _path), do: nil
+
+  defp normalize_correction!(mode, path) when mode in [:snap, :smooth],
+    do: normalize_correction!(%{mode: mode}, path)
+
+  defp normalize_correction!(config, path) when is_map(config) do
+    case Enum.find(Map.keys(config), &(&1 not in [:mode, :time_constant_ms])) do
+      nil -> :ok
+      key -> fail!(path, "unknown option #{inspect(key)}")
+    end
+
+    case Map.get(config, :mode) do
+      :snap ->
+        if Map.has_key?(config, :time_constant_ms),
+          do: fail!(path, "time_constant_ms is only available for :smooth")
+
+        %{mode: :snap}
+
+      :smooth ->
+        time_constant = Map.get(config, :time_constant_ms, 100)
+        validate_optional_rate!(time_constant, "#{path}.time_constant_ms", positive: true)
+
+        if is_nil(time_constant),
+          do: fail!("#{path}.time_constant_ms", "must be a positive finite number")
+
+        %{mode: :smooth, time_constant_ms: time_constant}
+
+      _ ->
+        fail!("#{path}.mode", "must be :snap or :smooth")
+    end
+  end
+
+  defp normalize_correction!(_config, path),
+    do: fail!(path, "must be :snap, :smooth, or a correction map")
+
+  defp normalize_extrapolation!(nil, _path), do: nil
+
+  defp normalize_extrapolation!(%{max_ms: max_ms} = config, path) when map_size(config) == 1 do
+    validate_number!(max_ms, "#{path}.max_ms")
+    if max_ms <= 0, do: fail!("#{path}.max_ms", "must be a positive finite number")
+    %{max_ms: max_ms}
+  end
+
+  defp normalize_extrapolation!(_config, path),
+    do: fail!(path, "must be a map containing a positive max_ms")
 
   defp normalize_attributes!(attributes, actor) do
     attributes

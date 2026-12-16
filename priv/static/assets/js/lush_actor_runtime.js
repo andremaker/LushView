@@ -27,8 +27,8 @@ export function advanceAttributes({values, changeRates = {}, boundaries = {}, el
   const nextRates = []
 
   for (const [name, value] of Object.entries(attributeValues)) {
-    const rate = rates[name] ?? 0
-    const pair = bounds[name]
+    const rate = Object.hasOwn(rates, name) ? rates[name] : 0
+    const pair = Object.hasOwn(bounds, name) ? bounds[name] : null
     const projected = value + rate * elapsedSeconds
     if (!Number.isFinite(projected)) {
       throw new RangeError(`projected value for attribute ${JSON.stringify(name)} is not finite`)
@@ -56,11 +56,17 @@ export function createActorRuntime({
   boundaries = {},
   vectors = {},
   sampledAtMs = 0,
+  correction: correctionOption,
+  extrapolation: extrapolationOption,
 } = {}) {
   let currentValues = finiteRecord(values, "values")
   let currentRates = completeRates(currentValues, changeRates)
   const attributeBounds = boundaryRecord(boundaries)
   const reconciledVectors = vectorRecord(vectors, currentValues)
+  const correctionConfig = normalizeCorrection(correctionOption)
+  const extrapolationConfig = normalizeExtrapolation(extrapolationOption)
+  let correctionOffsets = {}
+  let extrapolationDeadlines = {}
 
   if (!Number.isFinite(sampledAtMs)) {
     throw new TypeError("sampledAtMs must be a finite number")
@@ -74,6 +80,7 @@ export function createActorRuntime({
 
   let localSampledAtMs = sampledAtMs
   let lastServerSampleAtMs = null
+  let lastServerSampleReceivedAtMs = null
   let lastServerSample = null
   let actionCourseCursor = null
   let actionCourseId = null
@@ -83,10 +90,16 @@ export function createActorRuntime({
   let actionCourseActive = false
   let snapRecovery = null
   let lastRecoverySnapSampleAtMs = null
+  let serverCourseCheckpoint = null
 
-  function snapshot() {
+  function snapshot(presented = true) {
     const sampled = {
-      values: Object.fromEntries(Object.entries(currentValues)),
+      values: Object.fromEntries(Object.entries(currentValues).map(([name, value]) => {
+        const offset = presented && Object.hasOwn(correctionOffsets, name) ? correctionOffsets[name] : 0
+        const adjusted = value + offset
+        const bounds = Object.hasOwn(attributeBounds, name) ? attributeBounds[name] : null
+        return [name, bounds && offset !== 0 ? Math.max(bounds[0], Math.min(bounds[1], adjusted)) : adjusted]
+      })),
       changeRates: Object.fromEntries(Object.entries(currentRates)),
       sampledAtMs: localSampledAtMs,
       courseActive: actionCourseActive,
@@ -97,7 +110,31 @@ export function createActorRuntime({
       courseProgress: actionCourseCursor ? courseProgress(actionCourseCursor) : null,
     }
 
+    if (presented && Object.keys(correctionOffsets).length > 0) sampled.correctionActive = true
+
     return sampled
+  }
+
+  function preservePresentation(previous) {
+    correctionOffsets = Object.fromEntries(Object.entries(currentValues)
+      .map(([name, value]) => [name, previous.values[name] - value])
+      .filter(([, offset]) => Math.abs(offset) > 1e-6))
+  }
+
+  function projectCourseSample(course, values, sampledAtMs, ageMs, baseRates, boundaries) {
+    const elapsedMs = Math.max(0, sampledAtMs - course.started_at)
+    const checkpoint = serverCourseCheckpoint
+    let cursor
+    if (checkpoint && checkpoint.id === course.id && checkpoint.startedAt === course.started_at &&
+        sameNumericRecord(checkpoint.origin, course.origin) && elapsedMs >= checkpoint.elapsedMs) {
+      cursor = advanceActionCourse(checkpoint.cursor, checkpoint.values, elapsedMs - checkpoint.elapsedMs).cursor
+    } else {
+      const initial = startActionCourse(course, {baseRates, boundaries})
+      cursor = advanceActionCourse(initial, course.origin, elapsedMs).cursor
+    }
+    serverCourseCheckpoint = {id: course.id, startedAt: course.started_at, origin: {...course.origin},
+      elapsedMs, cursor, values: {...values}}
+    return advanceActionCourse(cursor, values, ageMs).values
   }
 
   function advanceSnapRecovery(nowMs) {
@@ -150,32 +187,54 @@ export function createActorRuntime({
     if (actionCourseCursor && actionCourseActive) {
       advanceCourseBy(elapsedMs)
     } else {
+      const expired = extrapolationConfig
+        ? Object.entries(extrapolationDeadlines).filter(([, deadline]) => nowMs >= deadline) : []
+      const advancingRates = expired.length ? {...currentRates} : currentRates
+      for (const [name] of expired) advancingRates[name] = 0
       const advanced = advanceAttributes({
         values: currentValues,
-        changeRates: currentRates,
+        changeRates: advancingRates,
         boundaries: attributeBounds,
         elapsedMs,
       })
+      for (const [name, deadline] of expired) {
+        const bounded = advanceAttributes({
+          values: {[name]: currentValues[name]},
+          changeRates: {[name]: currentRates[name]},
+          boundaries: Object.hasOwn(attributeBounds, name) ? {[name]: attributeBounds[name]} : {},
+          elapsedMs: Math.max(0, deadline - localSampledAtMs),
+        })
+        advanced.values[name] = bounded.values[name]
+        advanced.changeRates[name] = 0
+        delete extrapolationDeadlines[name]
+      }
       currentValues = advanced.values
       currentRates = advanced.changeRates
     }
     localSampledAtMs = nowMs
+    if (elapsedMs > 0 && correctionConfig.mode === "smooth") {
+      const decay = Math.exp(-elapsedMs / correctionConfig.time_constant_ms)
+      correctionOffsets = Object.fromEntries(Object.entries(correctionOffsets)
+        .map(([name, offset]) => [name, offset * decay])
+        .filter(([, offset]) => Math.abs(offset) > 1e-6))
+    }
     advanceSnapRecovery(nowMs)
     return snapshot()
   }
 
   function reportSample(nowMs) {
     const state = sample(nowMs)
+    const reportState = correctionConfig.mode === "smooth" ? snapshot(false) : state
     const recovery = advanceSnapRecovery(nowMs)
-    if (!recovery) return state
+    if (!recovery) return reportState
 
     return {
-      ...state,
-      values: Object.fromEntries(Object.entries(state.values).map(([attribute, value]) => [
+      ...reportState,
+      values: Object.fromEntries(Object.entries(reportState.values).map(([attribute, value]) => [
         attribute,
         recovery.attributes.has(attribute) ? recovery.values[attribute] : value,
       ])),
-      changeRates: Object.fromEntries(Object.entries(state.changeRates).map(([attribute, rate]) => [
+      changeRates: Object.fromEntries(Object.entries(reportState.changeRates).map(([attribute, rate]) => [
         attribute,
         recovery.attributes.has(attribute) ? recovery.changeRates[attribute] : rate,
       ])),
@@ -197,6 +256,7 @@ export function createActorRuntime({
   }
 
   function installCourse(course, baseRates, boundaries, elapsedMs, startedAtIsServerTime = true) {
+    extrapolationDeadlines = {}
     if (course === null) {
       actionCourseCursor = null
       actionCourseId = null
@@ -236,7 +296,7 @@ export function createActorRuntime({
     if (serverMinusClientMs !== null && !Number.isFinite(serverMinusClientMs)) {
       throw new TypeError("serverMinusClientMs must be finite or null")
     }
-    sample(nowMs)
+    const previous = sample(nowMs)
     if (serverMinusClientMs !== null && actionCourseCursor && actionCourseActive &&
         !actionCourseStartedAtIsServerTime) {
       actionCourseStartedAt += serverMinusClientMs
@@ -249,11 +309,13 @@ export function createActorRuntime({
     if (serverMinusClientMs !== null && actionCourseCursor && actionCourseActive) {
       catchUpCourse(Math.max(0, nowMs + serverMinusClientMs - actionCourseStartedAt))
     }
+    if (correctionConfig.mode === "smooth") preservePresentation(previous)
     return snapshot()
   }
 
   function setChangeRates(changeRates, nowMs, {cancelCourse = false} = {}) {
     sample(nowMs)
+    extrapolationDeadlines = {}
     if (cancelCourse) cancelActionCourse()
     currentRates = completeRates(currentValues, changeRates)
     const bounded = advanceAttributes({
@@ -336,6 +398,7 @@ export function createActorRuntime({
 
   function applyDisplacement(delta, nowMs) {
     sample(nowMs)
+    extrapolationDeadlines = {}
     const displacement = finiteRecord(delta, "displacement")
     assertSameAttributes(currentValues, displacement, "displacement")
     currentValues = Object.fromEntries(Object.entries(currentValues).map(([name, value]) => [
@@ -411,7 +474,8 @@ export function createActorRuntime({
       }
     }
 
-    const previouslySampled = sample(clientNowMs)
+    const previouslyPresented = sample(clientNowMs)
+    const previouslySampled = snapshot(false)
     const incomingValues = finiteRecord(serverSample.values, "serverSample.values")
     assertSameAttributes(currentValues, incomingValues, "serverSample.values")
     const incomingRates = completeRates(incomingValues, serverSample.change_rates ?? {})
@@ -423,22 +487,33 @@ export function createActorRuntime({
       catchUpCourse(courseElapsedAt(course, clientNowMs, serverMinusClientMs, serverSample.sampled_at_ms))
     }
 
+    const extrapolate = extrapolationConfig !== null &&
+      (course === null || (course === undefined && actionCourseCursor === null))
+    const serverSampleAgeMs = serverMinusClientMs === null
+      ? extrapolate && lastServerSampleAtMs === serverSample.sampled_at_ms && lastServerSampleReceivedAtMs !== null
+        ? Math.max(0, clientNowMs - lastServerSampleReceivedAtMs)
+        : 0
+      : Math.max(0, clientNowMs + serverMinusClientMs - serverSample.sampled_at_ms)
     const projectedServer = advanceAttributes({
       values: incomingValues,
       changeRates: incomingRates,
       boundaries: attributeBounds,
-      elapsedMs: serverMinusClientMs === null
-        ? 0
-        : Math.max(0, clientNowMs + serverMinusClientMs - serverSample.sampled_at_ms),
+      elapsedMs: extrapolate ? Math.min(serverSampleAgeMs, extrapolationConfig.max_ms) : serverSampleAgeMs,
     })
-    const serverSampleAgeMs = serverMinusClientMs === null
-      ? 0
-      : Math.max(0, clientNowMs + serverMinusClientMs - serverSample.sampled_at_ms)
+    const predictionRates = extrapolate && serverSampleAgeMs >= extrapolationConfig.max_ms
+      ? Object.fromEntries(Object.keys(incomingValues).map(name => [name, 0]))
+      : projectedServer.changeRates
+    const smoothCorrection = correctionConfig.mode === "smooth"
+    let incomingTargets = smoothCorrection || extrapolate ? projectedServer.values : incomingValues
+    if (smoothCorrection && course && serverSampleAgeMs > 0 && courseStartedAtIsServerTime) {
+      incomingTargets = projectCourseSample(course, incomingValues, serverSample.sampled_at_ms,
+        serverSampleAgeMs, baseRates, boundaries)
+    }
 
     // Reconcile the position that was already being presented before installing
     // a replacement course. Its server origin can be older than the client's
     // logical position while still being inside the configured threshold.
-    const reconciliationState = courseChanged ? previouslySampled : snapshot()
+    const reconciliationState = courseChanged ? previouslySampled : snapshot(false)
     const vectorActionEntries = []
     const snappedAttributes = new Set()
     const thresholdSnappedAttributes = new Set()
@@ -447,9 +522,9 @@ export function createActorRuntime({
         const divergence = Math.hypot(...members.map(attribute =>
           reconciliationState.values[attribute] - incomingValues[attribute]))
         const vectorThreshold = typeof threshold === "number" ? threshold : threshold[vector]
-        const action = divergence > vectorThreshold ? "snap" : "preserve"
+        const action = divergence > vectorThreshold ? (smoothCorrection ? "correction" : "snap") : "preserve"
         vectorActionEntries.push([vector, {divergence, action}])
-        if (action === "snap") {
+        if (action !== "preserve") {
           members.forEach(attribute => {
             snappedAttributes.add(attribute)
             thresholdSnappedAttributes.add(attribute)
@@ -460,30 +535,36 @@ export function createActorRuntime({
       Object.keys(currentValues).forEach(attribute => snappedAttributes.add(attribute))
     }
     let vectorActions = Object.fromEntries(vectorActionEntries)
-    let correction = thresholdSnappedAttributes.size > 0 ? {
+    const correctionAttributes = smoothCorrection
+      ? new Set([...snappedAttributes].filter(name => incomingTargets[name] !== reconciliationState.values[name]))
+      : thresholdSnappedAttributes
+    let correction = correctionAttributes.size > 0 ? {
       actor,
-      effect: "snap",
-      attributes: [...thresholdSnappedAttributes],
-      before: reconciliationState,
-      after: incomingValues,
+      effect: smoothCorrection ? "correction" : "snap",
+      attributes: [...correctionAttributes],
+      before: smoothCorrection ? previouslyPresented : reconciliationState,
+      after: incomingTargets,
+      ...(smoothCorrection ? {target: incomingTargets} : {}),
       threshold,
       elapsedMs: serverSampleAgeMs,
       vectorActions,
       serverSample,
     } : null
     if (correction && beforeClientCorrection?.(correction) === false) {
-      for (const attribute of thresholdSnappedAttributes) snappedAttributes.delete(attribute)
+      for (const attribute of new Set([...correctionAttributes, ...thresholdSnappedAttributes])) {
+        snappedAttributes.delete(attribute)
+        thresholdSnappedAttributes.delete(attribute)
+      }
       thresholdSnappedAttributes.clear()
       for (const [, action] of vectorActionEntries) {
-        if (action.action === "snap") action.action = "deferred"
+        if (action.action === "snap" || action.action === "correction") action.action = "deferred"
       }
       vectorActions = Object.fromEntries(vectorActionEntries)
       correction = null
     }
 
     const reconciledValues = Object.fromEntries(Object.entries(reconciliationState.values).map(([attribute, value]) => {
-      if (thresholdSnappedAttributes.has(attribute)) return [attribute, incomingValues[attribute]]
-      return [attribute, snappedAttributes.has(attribute) ? incomingValues[attribute] : value]
+      return [attribute, snappedAttributes.has(attribute) ? incomingTargets[attribute] : value]
     }))
 
     let clientState
@@ -493,6 +574,11 @@ export function createActorRuntime({
         : courseElapsedAt(course, clientNowMs, serverMinusClientMs, serverSample.sampled_at_ms)
       installCourse(course, baseRates, boundaries, elapsedMs, courseStartedAtIsServerTime)
       currentValues = reconciledValues
+      if ((smoothCorrection || extrapolate) && course === null) {
+        currentRates = Object.fromEntries(Object.entries(reconciliationState.changeRates).map(([name, rate]) => [
+          name, snappedAttributes.has(name) ? (extrapolate ? predictionRates[name] : incomingRates[name]) : rate,
+        ]))
+      }
       if (snapRecovery) {
         snapRecovery.courseCursor = actionCourseCursor
         snapRecovery.courseActive = actionCourseActive
@@ -500,7 +586,10 @@ export function createActorRuntime({
     } else {
       currentValues = reconciledValues
       if (!actionCourseCursor) {
-        currentRates = Object.fromEntries(Object.entries(reconciliationState.changeRates))
+        currentRates = Object.fromEntries(Object.entries(reconciliationState.changeRates).map(([name, rate]) => [
+          name, (smoothCorrection || extrapolate) && snappedAttributes.has(name)
+            ? (extrapolate ? predictionRates[name] : incomingRates[name]) : rate,
+        ]))
       }
     }
 
@@ -513,6 +602,17 @@ export function createActorRuntime({
       })
       currentValues = bounded.values
       currentRates = bounded.changeRates
+    }
+
+    if (extrapolate) {
+      const remainingMs = Math.max(0, extrapolationConfig.max_ms - serverSampleAgeMs)
+      for (const name of snappedAttributes) {
+        if (remainingMs > 0 && currentRates[name] !== 0) {
+          extrapolationDeadlines[name] = clientNowMs + remainingMs
+        } else {
+          delete extrapolationDeadlines[name]
+        }
+      }
     }
 
     if (recoverFromSnap && thresholdSnappedAttributes.size > 0 && serverSampleAgeMs > 0) {
@@ -542,10 +642,14 @@ export function createActorRuntime({
     } else if (recoverFromSnap && thresholdSnappedAttributes.size > 0) {
       lastRecoverySnapSampleAtMs = Math.max(lastRecoverySnapSampleAtMs ?? -Infinity, serverSample.sampled_at_ms)
     }
+    if (smoothCorrection) preservePresentation(previouslyPresented)
     clientState = snapshot()
     if (correction) afterClientCorrection?.({...correction, after: clientState})
 
     localSampledAtMs = clientNowMs
+    if (lastServerSampleAtMs !== serverSample.sampled_at_ms || lastServerSampleReceivedAtMs === null) {
+      lastServerSampleReceivedAtMs = clientNowMs
+    }
     lastServerSampleAtMs = serverSample.sampled_at_ms
     lastServerSample = {
       sampled_at_ms: serverSample.sampled_at_ms,
@@ -579,6 +683,7 @@ export function createActorRuntime({
     const incomingRates = completeRates(incomingValues, serverSample.change_rates ?? {})
 
     if (lastServerSampleAtMs === null || serverSample.sampled_at_ms >= lastServerSampleAtMs) {
+      if (lastServerSampleAtMs !== serverSample.sampled_at_ms) lastServerSampleReceivedAtMs = null
       lastServerSampleAtMs = serverSample.sampled_at_ms
       lastServerSample = {
         sampled_at_ms: serverSample.sampled_at_ms,
@@ -619,16 +724,22 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       throw new TypeError("actor config must be a map")
     }
     const reconciliation = config.reconciliation ?? null
+    const correction = normalizeCorrection(config.correction)
+    const extrapolation = normalizeExtrapolation(config.extrapolation)
     const runtime = createActorRuntime({
       values: config.values ?? config.initialValues,
       changeRates: config.change_rates ?? config.changeRates ?? {},
       boundaries: config.boundaries ?? {},
       vectors: config.vectors ?? {},
+      correction,
+      extrapolation,
       sampledAtMs: config.sampled_at_ms ?? config.sampledAtMs ?? 0,
     })
     const entry = {
       runtime,
       reconciliation,
+      correction,
+      extrapolation,
       attributes: Object.keys(config.values ?? config.initialValues),
       baseChangeRates: completeRates(
         finiteRecord(config.values ?? config.initialValues, "actor config values"),
@@ -688,7 +799,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       !sameNumericRecord(snapshot.course.origin, entry.courseOrigin)
     const refreshFurthestCourse = sameCourseId && originChanged &&
       furthestProgressPolicy(snapshot.reconciliation ?? entry.reconciliation)
-    if (sameCourseId && !refreshFurthestCourse) {
+    if (sameCourseId && !refreshFurthestCourse && entry.correction.mode !== "smooth") {
       if (snapshot.controls !== undefined) entry.controls = controlRecord(snapshot.controls, actor)
       if (snapshot.control_inputs !== undefined) {
         entry.contributions = contributionRecord(snapshot.control_inputs, entry)
@@ -729,11 +840,14 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       const initialElapsedMs = serverMinusClientMs === null
         ? 0
         : Math.max(0, clientNowMs + serverMinusClientMs - snapshot.sampled_at_ms)
+      const initialProjectionMs = snapshot.course || !snapshot.extrapolation
+        ? initialElapsedMs
+        : Math.min(initialElapsedMs, normalizeExtrapolation(snapshot.extrapolation).max_ms)
       const projected = advanceAttributes({
         values: initialValues,
         changeRates: initialRates,
         boundaries: snapshot.boundaries ?? {},
-        elapsedMs: initialElapsedMs,
+        elapsedMs: initialProjectionMs,
       })
       attachActor(actor, {
         values: projected.values,
@@ -743,6 +857,8 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
         vectors: snapshot.vectors ?? {},
         sampledAtMs: clientNowMs,
         reconciliation,
+        correction: snapshot.correction,
+        extrapolation: snapshot.extrapolation,
       })
       activeEntry = actors.get(actor)
       initial = true
@@ -1049,6 +1165,33 @@ function finiteScalar(value, label) {
   return value
 }
 
+function normalizeCorrection(value) {
+  if (value === undefined || value === null || value === "snap") return {mode: "snap"}
+  if (value === "smooth") return {mode: "smooth", time_constant_ms: 100}
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("correction must be a mode or a map")
+  }
+  if (Object.keys(value).some(key => !["mode", "time_constant_ms"].includes(key))) {
+    throw new TypeError("correction contains an unknown option")
+  }
+  if (value.mode === "snap" && !Object.hasOwn(value, "time_constant_ms")) return {mode: "snap"}
+  if (value.mode !== "smooth") throw new TypeError("correction.mode must be snap or smooth")
+  const timeConstant = value.time_constant_ms === undefined ? 100 : value.time_constant_ms
+  if (!Number.isFinite(timeConstant) || timeConstant <= 0) {
+    throw new TypeError("correction.time_constant_ms must be a positive finite number")
+  }
+  return {mode: "smooth", time_constant_ms: timeConstant}
+}
+
+function normalizeExtrapolation(value) {
+  if (value === undefined || value === null) return null
+  if (typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 1 ||
+      !Object.hasOwn(value, "max_ms") || !Number.isFinite(value.max_ms) || value.max_ms <= 0) {
+    throw new TypeError("extrapolation must contain a positive finite max_ms")
+  }
+  return {max_ms: value.max_ms}
+}
+
 function normalizeFractions(fractions, members) {
   if (!fractions || typeof fractions !== "object" || Array.isArray(fractions)) {
     throw new TypeError("input.fractions must be a map of finite numbers")
@@ -1171,7 +1314,7 @@ function zeroRates(values) {
 function completeRates(values, rates) {
   const providedRates = finiteRecord(rates, "changeRates")
   assertSameAttributes(values, providedRates, "changeRates", {allowMissing: true})
-  return Object.fromEntries(Object.keys(values).map(name => [name, providedRates[name] ?? 0]))
+  return Object.fromEntries(Object.keys(values).map(name => [name, Object.hasOwn(providedRates, name) ? providedRates[name] : 0]))
 }
 
 function assertSameAttributes(expected, actual, label, {allowMissing = false} = {}) {

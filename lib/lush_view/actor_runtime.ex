@@ -673,6 +673,8 @@ defmodule LushView.ActorRuntime do
            target_sampled_at: nil,
            last_client_sampled_at: nil,
            reconciliation: Map.get(actor_config, :reconciliation),
+           correction: Map.get(actor_config, :correction),
+           extrapolation: Map.get(actor_config, :extrapolation),
            active_course: active_course,
            active_course_completed?: course_completed?,
            pending_action_course: nil,
@@ -1950,6 +1952,16 @@ defmodule LushView.ActorRuntime do
       control_inputs: control_input_snapshot(runtime, actor_state),
       course: public_course(actor_state)
     }
+    |> then(fn snapshot ->
+      if actor_state.correction,
+        do: Map.put(snapshot, :correction, actor_state.correction),
+        else: snapshot
+    end)
+    |> then(fn snapshot ->
+      if actor_state.extrapolation,
+        do: Map.put(snapshot, :extrapolation, actor_state.extrapolation),
+        else: snapshot
+    end)
     |> maybe_put_furthest_progress_winner(actor_name, actor_state, runtime)
   end
 
