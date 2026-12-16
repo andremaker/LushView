@@ -2,7 +2,7 @@ defmodule LushView.Actor do
   @moduledoc """
   Parses and validates actor, attribute, vector, and control declarations.
 
-  The normalized result uses maps keyed by actor and declaration atoms. Values
+  The normalized result uses string actor IDs and atom declaration names. Values
   and optional application options are preserved, while boundaries become
   `{minimum, maximum}` pairs.
   """
@@ -30,8 +30,8 @@ defmodule LushView.Actor do
     actors
     |> named_options!("actors")
     |> Enum.reduce(%{}, fn {name, options}, normalized ->
-      validate_name!(name, "actor name")
-      if name == @reserved_actor, do: fail!("actors.#{name}", "name is reserved: :__lush__")
+      if name == @reserved_actor, do: fail!("actor name", "name is reserved: :__lush__")
+      name = actor_id!(name)
 
       if Map.has_key?(normalized, name),
         do: fail!("actors.#{name}", "duplicate actor name #{inspect(name)}")
@@ -190,7 +190,8 @@ defmodule LushView.Actor do
       do: mouse_vector_binding_error!(path)
 
     [binding] = inputs
-    validate_binding!(binding, actors, path)
+    binding = normalize_binding!(binding, actors, path)
+    inputs = [binding]
 
     case binding do
       {actor, :vector, vector} ->
@@ -245,12 +246,13 @@ defmodule LushView.Actor do
     unless is_list(inputs) and inputs != [],
       do: fail!("#{path}.inputs", "must be a nonempty list of inputs")
 
-    Enum.each(inputs, &validate_binding!(&1, actors, path))
-    inputs
+    Enum.map(inputs, &normalize_binding!(&1, actors, path))
   end
 
   defp normalize_trigger_course!({actor, definition}, actors, path)
-       when is_atom(actor) and is_map(definition) do
+       when (is_atom(actor) or is_binary(actor)) and is_map(definition) do
+    actor = actor_id!(actor)
+
     actor_config =
       Map.get(actors, actor) ||
         fail!("#{path}.courses", "references unknown actor #{inspect(actor)}")
@@ -423,11 +425,9 @@ defmodule LushView.Actor do
         "dimension must be an atom or string, got #{inspect(dimension)}"
       )
 
-  defp validate_binding!({actor, type, name}, actors, path)
-       when is_atom(actor) and type in @target_types and is_atom(name) do
-    if actor == @reserved_actor,
-      do: fail!("#{path}.inputs", "actor name is reserved: :__lush__")
-
+  defp normalize_binding!({actor, type, name}, actors, path)
+       when (is_atom(actor) or is_binary(actor)) and type in @target_types and is_atom(name) do
+    actor = actor_id!(actor)
     if name == @reserved_actor, do: fail!("#{path}.inputs", "name is reserved: :__lush__")
 
     actor_config =
@@ -442,19 +442,19 @@ defmodule LushView.Actor do
         "references unknown #{type} #{inspect(name)} on actor #{inspect(actor)}"
       )
     end
+
+    {actor, type, name}
   end
 
-  defp validate_binding!({actor, type, _name}, _actors, path)
-       when not is_atom(actor) or type not in @target_types,
-       do:
-         fail!("#{path}.inputs", "binding must use an atom actor and :attribute or :vector type")
+  defp normalize_binding!(_input, _actors, path),
+    do: fail!("#{path}.inputs", "each input must be {actor, :attribute | :vector, name}")
 
-  defp validate_binding!(_input, _actors, path),
-    do:
-      fail!(
-        "#{path}.inputs",
-        "each input must be {actor, :attribute | :vector, name} using atom names"
-      )
+  @doc false
+  def actor_id!(id) when is_atom(id) and not is_nil(id), do: actor_id!(Atom.to_string(id))
+  def actor_id!(id) when is_binary(id) and byte_size(id) > 0 and id != "__lush__", do: id
+
+  def actor_id!(_id),
+    do: raise(ArgumentError, "actor ID must be a nonempty string other than __lush__")
 
   defp normalize_boundaries!(nil, _path), do: nil
 

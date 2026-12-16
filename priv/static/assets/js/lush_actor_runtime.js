@@ -607,6 +607,7 @@ export function createActorRuntime({
 /** Attach named actor runtimes to pushed LiveView samples without a DOM dependency. */
 export function createActorAdapter({onState, thresholdForActor} = {}) {
   const actors = new Map()
+  const generations = new Map()
   if (thresholdForActor !== undefined && typeof thresholdForActor !== "function") {
     throw new TypeError("thresholdForActor must be a function")
   }
@@ -618,6 +619,8 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     if (!config || typeof config !== "object" || Array.isArray(config)) {
       throw new TypeError("actor config must be a map")
     }
+    const generation = config.generation ?? 1
+    if (!Number.isSafeInteger(generation) || generation < 1) throw new TypeError("invalid actor generation")
     const reconciliation = config.reconciliation ?? null
     const runtime = createActorRuntime({
       values: config.values ?? config.initialValues,
@@ -628,6 +631,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     })
     const entry = {
       runtime,
+      generation,
       reconciliation,
       attributes: Object.keys(config.values ?? config.initialValues),
       baseChangeRates: completeRates(
@@ -644,7 +648,83 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       lastClientInputAtMs: null,
     }
     actors.set(actor, entry)
+    generations.set(actor, Math.max(generations.get(actor) ?? 0, generation))
     return runtime
+  }
+
+  // Lifecycle operations only change logical state. Rendering remains owned by the caller.
+  function createActor(actor, config, {nowMs = performance.now()} = {}) {
+    if (typeof actor !== "string" || !actor.length || actor === "__lush__") {
+      throw new TypeError("actor ID must be a nonempty string other than __lush__")
+    }
+    if (actors.has(actor)) return {accepted: false, reason: "actor_exists"}
+    if (!config || typeof config !== "object" || Array.isArray(config) ||
+        (config.attributes !== undefined && (!config.attributes || typeof config.attributes !== "object" || Array.isArray(config.attributes)))) {
+      throw new TypeError("actor config must be a map with an attributes map")
+    }
+    const attributes = Object.entries(config.attributes ?? {})
+    const values = Object.fromEntries(attributes.map(([name, attr]) => [name, attr.value]))
+    const rates = Object.fromEntries(attributes.map(([name, attr]) => [name, attr.change_rate ?? 0]))
+    const bases = Object.fromEntries(attributes.filter(([, attr]) => attr.change_rate_base != null)
+      .map(([name, attr]) => [name, attr.change_rate_base]))
+    const bounds = Object.fromEntries(attributes.filter(([, attr]) => attr.boundaries != null)
+      .map(([name, attr]) => [name, attr.boundaries]))
+    const vectors = Object.fromEntries(Object.entries(config.vectors ?? {}).map(([name, members]) => [name, [...members]]))
+    const generation = (generations.get(actor) ?? 1) + 1
+    const runtime = attachActor(actor, {values, changeRates: rates, changeRateBases: bases,
+      boundaries: bounds, vectors, sampledAtMs: nowMs, reconciliation: config.reconciliation, generation})
+    try {
+      if (config.initial_course) {
+        const state = runtime.startCourse(config.initial_course, {nowMs, baseRates: bases, boundaries: bounds})
+        const entry = actors.get(actor)
+        entry.courseId = config.initial_course.id
+        entry.courseOrigin = state.courseOrigin
+      }
+    } catch (error) {
+      actors.delete(actor)
+      generations.set(actor, generation - 1)
+      throw error
+    }
+    const state = runtime.sample(nowMs)
+    if (typeof onState === "function") onState(actor, state, {accepted: true, created: true})
+    return {accepted: true, state, generation}
+  }
+
+  function removeActor(actor, generation = actors.get(actor)?.generation) {
+    if (typeof actor !== "string" || !actor.length || !Number.isSafeInteger(generation) || generation < 1) return false
+    const entry = actors.get(actor)
+    const previous = generations.get(actor) ?? 0
+    if (generation < previous || (entry && generation < entry.generation)) return false
+    generations.set(actor, Math.max(previous, generation))
+    if (!entry) return false
+    actors.delete(actor)
+    // A control may be shared. Keep the bindings and contributions of other actors.
+    for (const other of actors.values()) {
+      for (const [name, control] of Object.entries(other.controls)) {
+        if (!control.inputs.some(input => input.actor === actor) &&
+            !control.courses?.some(course => course.actor === actor)) continue
+        const inputs = control.inputs.filter(input => input.actor !== actor)
+        const courses = control.courses?.filter(course => course.actor !== actor)
+        other.controls[name] = {...control, inputs, ...(courses ? {courses} : {}),
+          revision: (control.revision ?? 0) + 1}
+      }
+    }
+    return true
+  }
+
+  function updateActorControls({actor, generation, controls, control_inputs} = {}) {
+    const entry = actors.get(actor)
+    if (!entry || entry.generation !== generation) return false
+    if (controls !== undefined) entry.controls = updatedControlRecord(entry.controls, controls, actor)
+    if (control_inputs !== undefined) entry.contributions = contributionRecord(control_inputs, entry)
+    return true
+  }
+
+  function acceptsGeneration(actor, generation = 1) {
+    if (typeof actor !== "string" || !actor.length || !Number.isSafeInteger(generation) || generation < 1) return false
+    const entry = actors.get(actor)
+    const known = generations.get(actor) ?? 0
+    return entry ? generation >= entry.generation : generation > known
   }
 
   function receiveSnapshot(snapshot, {
@@ -662,7 +742,14 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       throw new TypeError("actor snapshot must include a nonempty actor name")
     }
     if (!Number.isFinite(clientNowMs)) throw new TypeError("clientNowMs must be a finite number")
-    const entry = actors.get(actor)
+    const generation = snapshot.generation ?? 1
+    if (!Number.isSafeInteger(generation) || generation < 1) throw new TypeError("invalid actor generation")
+    let entry = actors.get(actor)
+    if (!acceptsGeneration(actor, generation)) return {accepted: false, state: null}
+    if (entry && generation > entry.generation) {
+      removeActor(actor, entry.generation)
+      entry = null
+    }
     const reconciliation = snapshot.reconciliation ?? entry?.reconciliation ?? null
     const staleClientAuthoritativeCourse = clientAuthoritativePolicy(reconciliation) &&
       entry?.lastClientInputAtMs !== null && entry?.lastClientInputAtMs !== undefined &&
@@ -689,7 +776,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     const refreshFurthestCourse = sameCourseId && originChanged &&
       furthestProgressPolicy(snapshot.reconciliation ?? entry.reconciliation)
     if (sameCourseId && !refreshFurthestCourse) {
-      if (snapshot.controls !== undefined) entry.controls = controlRecord(snapshot.controls, actor)
+      if (snapshot.controls !== undefined) entry.controls = updatedControlRecord(entry.controls, snapshot.controls, actor)
       if (snapshot.control_inputs !== undefined) {
         entry.contributions = contributionRecord(snapshot.control_inputs, entry)
       }
@@ -743,6 +830,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
         vectors: snapshot.vectors ?? {},
         sampledAtMs: clientNowMs,
         reconciliation,
+        generation,
       })
       activeEntry = actors.get(actor)
       initial = true
@@ -774,7 +862,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       activeEntry.courseId = snapshot.course?.id ?? null
       activeEntry.courseOrigin = snapshot.course?.origin ?? null
       activeEntry.attributes = Object.keys(snapshot.values)
-      if (snapshot.controls !== undefined) activeEntry.controls = controlRecord(snapshot.controls, actor)
+      if (snapshot.controls !== undefined) activeEntry.controls = updatedControlRecord(activeEntry.controls, snapshot.controls, actor)
       if (snapshot.vectors !== undefined) {
         activeEntry.vectors = vectorRecord(snapshot.vectors, finiteRecord(snapshot.values, "actor snapshot values"))
       }
@@ -957,6 +1045,11 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
 
   return {
     attachActor,
+    createActor,
+    removeActor,
+    updateActorControls,
+    acceptsGeneration,
+    getGeneration: actor => actors.get(actor)?.generation ?? null,
     receiveSnapshot,
     getState,
     getCourseCheckpoint,
@@ -972,6 +1065,14 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     latestServerSample,
     listActors,
   }
+}
+
+function updatedControlRecord(previous, value, actor) {
+  const next = controlRecord(value, actor)
+  for (const [name, control] of Object.entries(previous)) {
+    if (next[name] && (control.revision ?? 0) > (next[name].revision ?? 0)) next[name] = control
+  }
+  return next
 }
 
 function controlRecord(value, ownerActor) {
@@ -1002,6 +1103,7 @@ function controlRecord(value, ownerActor) {
       ...(Object.hasOwn(control, "button_set") ? {button_set: control.button_set} : {}),
       ...(Object.hasOwn(control, "courses") ? {courses: control.courses} : {}),
       ...(Object.hasOwn(control, "input_index") ? {input_index: control.input_index} : {}),
+      ...(Object.hasOwn(control, "revision") ? {revision: control.revision} : {}),
       ...(Object.hasOwn(control, "course_id_prefix") ? {course_id_prefix: control.course_id_prefix} : {}),
       ...(Object.hasOwn(control, "mode") ? {mode: control.mode} : {}),
       ownerActor,

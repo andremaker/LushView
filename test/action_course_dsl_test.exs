@@ -46,7 +46,7 @@ defmodule LushView.ActionCourseDslTest do
         ]
       )
 
-    started_at = socket.private.lush_view.actors.circle.attributes.x.sampled_at
+    started_at = socket.private.lush_view.actors["circle"].attributes.x.sampled_at
     socket = ActorRuntime.advance(socket, started_at + 250)
     assert socket.assigns.lush.circle.x == 25
   end
@@ -97,7 +97,7 @@ defmodule LushView.ActionCourseDslTest do
       )
 
     actor_runtime = socket.private.lush_view
-    actor_state = actor_runtime.actors.circle
+    actor_state = actor_runtime.actors["circle"]
     sample = ActionCourse.sample_course(actor_state.active_course, 1_000)
 
     assert sample.values.x == 5
@@ -128,7 +128,7 @@ defmodule LushView.ActionCourseDslTest do
         ]
       )
 
-    started_at = socket.private.lush_view.actors.circle.attributes.x.sampled_at
+    started_at = socket.private.lush_view.actors["circle"].attributes.x.sampled_at
     socket = ActorRuntime.advance(socket, started_at + 100)
 
     assert socket.assigns.lush.circle.x == 10

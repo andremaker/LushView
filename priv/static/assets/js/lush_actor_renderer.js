@@ -1,5 +1,5 @@
 /** Render named actor state into component roots using the shared logical runtime. */
-export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate, onBindingUpdate, onFrame, shouldRunFrame} = {}) {
+export function createActorRenderer({root, getActorState, getActorGeneration = () => 1, beforeUpdate, onUpdate, onBindingUpdate, onFrame, shouldRunFrame} = {}) {
   if (!root || typeof root.querySelectorAll !== "function") {
     throw new TypeError("actor renderer requires a queryable LiveView root")
   }
@@ -43,6 +43,7 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
     const entries = boundElements().map(element => ({
       element,
       actor: element.getAttribute("data-lush-actor"),
+      generation: Number(element.getAttribute("data-lush-generation") || 1),
       bindings: parseBindings(element),
       compositions: parseCompositions(element),
     }))
@@ -52,7 +53,7 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
           viewOwner(element) !== rootOwner) continue
       if (typeof actor === "string" && actor) {
         if (!elementsByActor.has(actor)) elementsByActor.set(actor, new Map())
-        elementsByActor.get(actor).set(element, bindings)
+        elementsByActor.get(actor).set(element, {bindings, generation: entry.generation})
       }
       for (const [target, parts] of Object.entries(compositions)) {
         if (!Array.isArray(parts)) continue
@@ -60,7 +61,7 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
         const composed = {element, target, parts, dependencies}
         for (const dependencyActor of new Set(dependencies.map(({actor}) => actor))) {
           if (!elementsByActor.has(dependencyActor)) elementsByActor.set(dependencyActor, new Map())
-          if (!elementsByActor.get(dependencyActor).has(element)) elementsByActor.get(dependencyActor).set(element, {})
+          if (!elementsByActor.get(dependencyActor).has(element)) elementsByActor.get(dependencyActor).set(element, {bindings: {}, generation: entry.generation})
           if (!compositionsByActor.has(dependencyActor)) compositionsByActor.set(dependencyActor, new Set())
           compositionsByActor.get(dependencyActor).add(composed)
         }
@@ -76,6 +77,10 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
       if (typeof part === "string") return part
       if (part && Object.hasOwn(part, "value")) return String(part.value)
       if (part && typeof part.actor === "string" && typeof part.attribute === "string") {
+        if (getActorGeneration(part.actor) !== (part.generation ?? 1)) {
+          complete = false
+          return ""
+        }
         const state = getActorState(part.actor, nowMs)
         const value = state?.values?.[part.attribute]
         if (!Number.isFinite(value)) {
@@ -116,7 +121,8 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
     let movingBinding = false
     let hasMappedBinding = false
 
-    for (const [element, bindings] of elements) {
+    for (const [element, {bindings, generation}] of elements) {
+      if (getActorGeneration(actor) !== generation) continue
       for (const [actorAttribute, binding] of Object.entries(bindings)) {
         const value = state.values?.[actorAttribute]
         if (!Number.isFinite(value)) continue
@@ -215,7 +221,7 @@ export function createActorRenderer({root, getActorState, beforeUpdate, onUpdate
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ["data-lush-actor", "data-lush-bindings", "data-lush-compositions"],
+      attributeFilter: ["data-lush-actor", "data-lush-generation", "data-lush-bindings", "data-lush-compositions"],
     })
   }
   return {render, refresh, destroy}

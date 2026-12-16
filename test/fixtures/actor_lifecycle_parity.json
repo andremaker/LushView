@@ -1,0 +1,8 @@
+[
+  {"operation": "create", "actor": "player/1", "x": 5, "accepted": true, "generation": 2},
+  {"operation": "create", "actor": "drone/2", "x": 20, "accepted": true, "generation": 2},
+  {"operation": "create", "actor": "player/1", "x": 99, "accepted": false},
+  {"operation": "destroy", "actor": "player/1", "accepted": true},
+  {"operation": "destroy", "actor": "player/1", "accepted": false},
+  {"operation": "create", "actor": "player/1", "x": 42, "accepted": true, "generation": 3}
+]

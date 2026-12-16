@@ -41,6 +41,50 @@ end
 
 Fetch dependencies with `mix deps.get`.
 
+## Runtime actor lifecycle
+
+Actor instance IDs are strings. Existing atom IDs in static declarations and
+public calls are accepted and normalized without creating atoms. Static atom
+assign keys remain available for existing templates.
+
+After calling `LushView.lush/2` or `lush/3`, create and destroy individual
+actors on the socket.
+
+```elixir
+{:ok, socket} =
+  LushView.create_actor(socket, "npc/42",
+    attributes: %{x: %{value: 10}, y: %{value: 20}}
+  )
+
+{:ok, socket} = LushView.destroy_actor(socket, "npc/42")
+```
+
+Both return `{:error, reason, socket}` when the ID already exists or is
+unknown. Creation requires an initialized LushView assign. Dynamic actors use
+string keys in that assign, such as `@lush["npc/42"].x`. Destruction releases
+the actor's course and control contributions while preserving other actors and
+shared controls. Reusing an ID creates a new generation, so stale samples and
+old template bindings cannot affect the replacement.
+
+Lifecycle operations do not mark the actor assign as changed. The application
+chooses when to update its own visibility assigns and render or remove elements
+through LiveView. A template can consume the actor through `~L` after creation.
+
+```elixir
+~L"""
+<%= for id <- @visible_actor_ids do %>
+  <circle id={"actor-#{id}"} cx={@lush[id].x} cy={@lush[id].y} />
+<% end %>
+"""
+```
+
+The browser adapter exposes matching logical operations through
+`createActor(id, config, {nowMs})` and `removeActor(id, generation)`.
+LiveView synchronizes server-owned actors through snapshots and removal events.
+Browser lifecycle operations do not create or remove elements. Lifecycle
+operations inside action courses are deferred until the course engine supports
+instantaneous effects.
+
 ## Quick start
 
 Register the browser hook in your application's JavaScript entry point:

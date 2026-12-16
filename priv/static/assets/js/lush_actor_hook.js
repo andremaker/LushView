@@ -5,6 +5,7 @@ import {
   publishActorState,
   registerControlHandlers,
   removeActorView,
+  removeActorState,
 } from "./lush_public_interface.js"
 
 if (globalThis.window) installLushPublicInterface(globalThis.window)
@@ -72,6 +73,7 @@ export function createLushActorHook({
       const actorRenderer = createActorRenderer({
         root,
         getActorState: (actor, nowMs) => actorAdapter.getState(actor, nowMs),
+        getActorGeneration: actor => actorAdapter.getGeneration ? actorAdapter.getGeneration(actor) : 1,
         beforeUpdate,
         onUpdate,
         onBindingUpdate,
@@ -103,6 +105,8 @@ export function createLushActorHook({
       let estimatedOneWayMs = 0
       let estimatedServerMinusClientMs = null
       let actorSnapshotRef = null
+      let actorRemovedRef = null
+      let actorControlsRef = null
       let actorTickIntervalMs = 100
       let pointerFlushTimer = null
       const lastActorReports = new Map()
@@ -124,8 +128,35 @@ export function createLushActorHook({
       const keyboardControlName = keyboardControlNames.length > 0
       const keyboardTarget = globalThis.document?.addEventListener ? globalThis.document : root
 
+      function receiveActorRemoved({actor, generation}) {
+        if (destroyed || !actorAdapter.removeActor?.(actor, generation)) return
+        lastActorReports.delete(actor)
+        pendingPhysicalActorReports.delete(actor)
+        for (const [key, input] of activeLogicalInputs) {
+          if (input.actor === actor) {
+            activeLogicalInputs.delete(key)
+            lastReportedLogicalInputs.delete(key)
+            pendingLogicalInputReports.delete(key)
+          }
+        }
+        for (const [key, input] of pendingLogicalInputReports) {
+          if (input.actor === actor) pendingLogicalInputReports.delete(key)
+        }
+        if (publicWindow) removeActorState(publicWindow, root, actor)
+        updateKeyboardAvailability()
+      }
+
+      function receiveActorControls(update) {
+        if (destroyed || !actorAdapter.updateActorControls?.(update)) return
+        if (publicWindow) publishActorState(publicWindow, root, update.actor,
+          now => actorAdapter.getState(update.actor, now), {
+            controls: {definitions: update.controls, inputs: update.control_inputs},
+          })
+        updateKeyboardAvailability()
+      }
+
       function receiveActorSnapshot(snapshot) {
-        if (destroyed) return
+        if (destroyed || actorAdapter.acceptsGeneration?.(snapshot.actor, snapshot.generation ?? 1) === false) return
         const snapshotControls = Object.entries(snapshot.controls || {})
         const staleControlSnapshot = snapshotControls.some(([name, control]) =>
           Number.isInteger(control?.input_index) &&
@@ -225,6 +256,7 @@ export function createLushActorHook({
 
         const payload = {
           actor,
+          generation: actorAdapter.getGeneration?.(actor) ?? 1,
           sampled_at_ms: now,
           values: state.values,
           change_rates: state.changeRates,
@@ -724,6 +756,7 @@ export function createLushActorHook({
           pushControlEvent("lush:control_pointer", {
             control: name,
             input_index: event.index,
+            ...(event.revision ? {revision: event.revision} : {}),
             ...event.movement,
           }, name, event.index)
         }
@@ -740,7 +773,8 @@ export function createLushActorHook({
 
       function queuePointerControl(name, control, index, movement) {
         const previous = pendingPointerControls.get(name)
-        if (control.mode === "displacement" && previous?.mode === "displacement") {
+        if (control.mode === "displacement" && previous?.mode === "displacement" &&
+            previous.revision === control.revision) {
           movement = {
             delta: [
               previous.movement.delta[0] + movement.delta[0],
@@ -748,7 +782,7 @@ export function createLushActorHook({
             ],
           }
         }
-        pendingPointerControls.set(name, {mode: control.mode, index, movement})
+        pendingPointerControls.set(name, {mode: control.mode, index, movement, revision: control.revision})
         schedulePointerFlush()
       }
 
@@ -791,6 +825,7 @@ export function createLushActorHook({
         pushControlEvent("lush:control_trigger", {
           control: name,
           input_index: inputIndex,
+          ...(control.revision ? {revision: control.revision} : {}),
           ...(precedingCourse ? {preceding_course: precedingCourse} : {}),
         }, name, inputIndex)
         return true
@@ -976,8 +1011,10 @@ export function createLushActorHook({
         pendingLogicalInputReports.clear()
         activeLogicalInputs.clear()
         lastReportedLogicalInputs.clear()
-        if (actorSnapshotRef) hook.removeHandleEvent?.(actorSnapshotRef)
-        actorSnapshotRef = null
+        for (const ref of [actorSnapshotRef, actorRemovedRef, actorControlsRef]) {
+          if (ref) hook.removeHandleEvent?.(ref)
+        }
+        actorSnapshotRef = actorRemovedRef = actorControlsRef = null
         actorRenderer.destroy()
         if (publicWindow) removeActorView(publicWindow, root)
         controller?.remove()
@@ -1035,6 +1072,8 @@ export function createLushActorHook({
       root.addEventListener("pointercancel", resetPointerBaseline)
       syncClock()
       actorSnapshotRef = hook.handleEvent?.("lush:actor_snapshot", receiveActorSnapshot) || null
+      actorRemovedRef = hook.handleEvent?.("lush:actor_removed", receiveActorRemoved) || null
+      actorControlsRef = hook.handleEvent?.("lush:actor_controls", receiveActorControls) || null
       if (publicWindow) {
         unregisterControlHandlers = registerControlHandlers(publicWindow, root, {
           supports(method, name) {

@@ -7,12 +7,12 @@ defmodule LushView.ActorRuntimeTest do
   test "attribute delta control applies once and respects boundaries" do
     socket = controlled_actor_socket(%{yaw: %{value: 10, boundaries: {-90, 90}}}, [],
       look: [type: :custom, inputs: [{:pilot, :attribute, :yaw}]])
-    now = socket.private.lush_view.actors.pilot.attributes.yaw.sampled_at
+    now = socket.private.lush_view.actors["pilot"].attributes.yaw.sampled_at
 
     assert {:ok, socket} = ActorRuntime.apply_control_input(socket, :look, {:pilot, :attribute, :yaw}, {:delta, 7}, now)
-    assert socket.private.lush_view.actors.pilot.attributes.yaw.value == 17
+    assert socket.private.lush_view.actors["pilot"].attributes.yaw.value == 17
     assert {:ok, socket} = ActorRuntime.apply_control_input(socket, :look, {:pilot, :attribute, :yaw}, {:delta, 100}, now)
-    assert socket.private.lush_view.actors.pilot.attributes.yaw.value == 90
+    assert socket.private.lush_view.actors["pilot"].attributes.yaw.value == 90
     assert {:error, :invalid_delta, _} = ActorRuntime.apply_control_input(socket, :look, {:pilot, :attribute, :yaw}, {:delta, "bad"}, now)
   end
 
@@ -61,7 +61,7 @@ defmodule LushView.ActorRuntimeTest do
       socket = controlled_actor_socket(attributes, vectors, controls)
 
       sampled_at =
-        socket.private.lush_view.actors.pilot.attributes
+        socket.private.lush_view.actors["pilot"].attributes
         |> Map.values()
         |> hd()
         |> Map.fetch!(:sampled_at)
@@ -85,7 +85,7 @@ defmodule LushView.ActorRuntimeTest do
         end)
 
       Enum.each(sample["expected_rates"], fn {name, expected} ->
-        assert_in_delta socket.private.lush_view.actors.pilot.attributes[
+        assert_in_delta socket.private.lush_view.actors["pilot"].attributes[
                           fixture_attribute!(name)
                         ].change_rate,
                         expected,
@@ -102,7 +102,7 @@ defmodule LushView.ActorRuntimeTest do
           fade: [type: :keyboard, inputs: [{:pilot, :attribute, :opacity}]]
         )
 
-      sampled_at = socket.private.lush_view.actors.pilot.attributes.opacity.sampled_at
+      sampled_at = socket.private.lush_view.actors["pilot"].attributes.opacity.sampled_at
 
       assert {:ok, socket} =
                ActorRuntime.apply_control_input(
@@ -113,7 +113,7 @@ defmodule LushView.ActorRuntimeTest do
                  sampled_at
                )
 
-      assert_in_delta socket.private.lush_view.actors.pilot.attributes.opacity.change_rate,
+      assert_in_delta socket.private.lush_view.actors["pilot"].attributes.opacity.change_rate,
                       sample["expected_change_rate"],
                       0.0001,
                       sample["name"]
@@ -151,22 +151,22 @@ defmodule LushView.ActorRuntimeTest do
 
     runtime = socket.private.lush_view
     assert runtime.states["old-target"].position == [1, 2]
-    assert runtime.actors.pilot.attributes.energy.value == 10
-    assert runtime.actors.pilot.attributes.energy.change_rate == -2
-    assert runtime.actors.pilot.attributes.energy.change_rate_base == 4
-    assert runtime.actors.pilot.attributes.heading.value == 90.0
-    assert runtime.actors.drone.attributes.altitude.value == 5
+    assert runtime.actors["pilot"].attributes.energy.value == 10
+    assert runtime.actors["pilot"].attributes.energy.change_rate == -2
+    assert runtime.actors["pilot"].attributes.energy.change_rate_base == 4
+    assert runtime.actors["pilot"].attributes.heading.value == 90.0
+    assert runtime.actors["drone"].attributes.altitude.value == 5
 
-    sampled_at = runtime.actors.pilot.attributes.energy.sampled_at
+    sampled_at = runtime.actors["pilot"].attributes.energy.sampled_at
     socket = ActorRuntime.advance(socket, sampled_at + 1_000)
 
     assert socket.assigns.lush.pilot.energy == 8
     assert socket.assigns.lush.pilot.heading == 120.0
     assert socket.assigns.lush.pilot.visible == 1
     assert socket.assigns.lush.drone.altitude == 8
-    assert socket.private.lush_view.actors.pilot.attributes.energy.value == 8
-    assert socket.private.lush_view.actors.pilot.attributes.energy.change_rate == -2
-    assert socket.private.lush_view.actors.pilot.attributes.energy.change_rate_base == 4
+    assert socket.private.lush_view.actors["pilot"].attributes.energy.value == 8
+    assert socket.private.lush_view.actors["pilot"].attributes.energy.change_rate == -2
+    assert socket.private.lush_view.actors["pilot"].attributes.energy.change_rate_base == 4
     assert socket.assigns.lush.existing_target.position == [4, 5]
     assert Map.has_key?(socket.assigns.__changed__, :lush)
     assert socket.assigns.lush.pilot.__lush__.sample.values.energy == 8
@@ -201,13 +201,13 @@ defmodule LushView.ActorRuntimeTest do
         ]
       )
 
-    started_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    started_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
     socket = ActorRuntime.advance(socket, started_at + 100)
 
     assert socket.assigns.lush.pilot.x == 8
     assert socket.assigns.lush.pilot.opacity == 0.5
     assert socket.assigns.lush.pilot.__lush__.sample.course["id"] == "patrol"
-    assert socket.private.lush_view.actors.pilot.active_course.id == "patrol"
+    assert socket.private.lush_view.actors["pilot"].active_course.id == "patrol"
   end
 
   test "a state-dependent overflow in a later course action invalidates cleanly" do
@@ -229,12 +229,12 @@ defmodule LushView.ActorRuntimeTest do
         ]
       )
 
-    started_at = socket.private.lush_view.actors.pilot.active_course.started_at
+    started_at = socket.private.lush_view.actors["pilot"].active_course.started_at
     socket = ActorRuntime.advance(socket, started_at + 100)
     socket = ActorRuntime.advance(socket, started_at + 1_000)
 
     assert socket.assigns.lush.pilot.x == -1.0e308
-    assert is_nil(socket.private.lush_view.actors.pilot.active_course)
+    assert is_nil(socket.private.lush_view.actors["pilot"].active_course)
     assert is_nil(socket.assigns.lush.pilot.__lush__.sample.course)
   end
 
@@ -260,7 +260,7 @@ defmodule LushView.ActorRuntimeTest do
 
   test "replacement action courses start from the current named actor values" do
     socket = actor_socket(%{x: %{value: 0, boundaries: {0, 100}}}, vectors: [])
-    started_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    started_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:ok, socket} =
              LushView.set_action_course(
@@ -291,14 +291,14 @@ defmodule LushView.ActorRuntimeTest do
 
     socket = ActorRuntime.advance(socket, started_at + 100)
     assert socket.assigns.lush.pilot.x == 5
-    assert socket.private.lush_view.actors.pilot.active_course.id == "return"
+    assert socket.private.lush_view.actors["pilot"].active_course.id == "return"
   end
 
   test "course-only actors schedule server ticks while their action course is active" do
     socket = course_runtime_socket(timer_hook?: true)
     runtime = socket.private.lush_view
 
-    assert runtime.actors.pilot.active_course
+    assert runtime.actors["pilot"].active_course
     assert runtime.actor_tick_scheduled?
     assert Process.read_timer(runtime.actor_tick_timer)
     Process.cancel_timer(runtime.actor_tick_timer)
@@ -310,9 +310,9 @@ defmodule LushView.ActorRuntimeTest do
     timer = runtime.actor_tick_timer
     Process.cancel_timer(timer)
 
-    runner = runtime.actors.runner
+    runner = runtime.actors["runner"]
     runner = put_in(runner.attributes.y.sampled_at, runner.attributes.y.sampled_at - 1_000)
-    course_actor = runtime.actors.pilot
+    course_actor = runtime.actors["pilot"]
     original_course_sampled_at = course_actor.active_course.progress.sampled_at
 
     course_actor =
@@ -328,7 +328,7 @@ defmodule LushView.ActorRuntimeTest do
           Access.key(:private),
           Access.key(:lush_view),
           Access.key(:actors),
-          Access.key(:runner)
+          Access.key("runner")
         ],
         runner
       )
@@ -337,7 +337,7 @@ defmodule LushView.ActorRuntimeTest do
           Access.key(:private),
           Access.key(:lush_view),
           Access.key(:actors),
-          Access.key(:pilot)
+          Access.key("pilot")
         ],
         course_actor
       )
@@ -347,12 +347,12 @@ defmodule LushView.ActorRuntimeTest do
     assert {:halt, socket} = Phoenix.LiveView.Lifecycle.handle_info(:lush_actor_tick, socket)
 
     updated = socket.private.lush_view
-    assert updated.actors.pilot.active_course.progress.sampled_at >= original_course_sampled_at
+    assert updated.actors["pilot"].active_course.progress.sampled_at >= original_course_sampled_at
 
-    assert updated.actors.pilot.attributes.x.value > course_actor.attributes.x.value
+    assert updated.actors["pilot"].attributes.x.value > course_actor.attributes.x.value
     assert socket.assigns.lush.pilot.__lush__.sample != course_sample
     assert socket.assigns.lush.pilot.__lush__.sample.course["id"] == "pilot-course"
-    assert socket.assigns.lush.pilot.x == updated.actors.pilot.attributes.x.value
+    assert socket.assigns.lush.pilot.x == updated.actors["pilot"].attributes.x.value
     assert socket.assigns.lush.runner.y > 0
 
     if updated.actor_tick_timer, do: Process.cancel_timer(updated.actor_tick_timer)
@@ -363,11 +363,11 @@ defmodule LushView.ActorRuntimeTest do
     runtime = socket.private.lush_view
     Process.cancel_timer(runtime.actor_tick_timer)
 
-    actor = runtime.actors.pilot
+    actor = runtime.actors["pilot"]
     original_progress = actor.active_course.progress
     original_sampled_at = original_progress.sampled_at
     actor = put_in(actor.active_course.progress.sampled_at, original_sampled_at - 1_000)
-    socket = put_in(socket.private.lush_view.actors.pilot, actor)
+    socket = put_in(socket.private.lush_view.actors["pilot"], actor)
     socket = %{socket | assigns: Map.put(socket.assigns, :__changed__, %{})}
     sample = socket.assigns.lush.pilot.__lush__.sample
 
@@ -375,18 +375,18 @@ defmodule LushView.ActorRuntimeTest do
 
     assert socket.assigns.__changed__ == %{}
     assert socket.assigns.lush.pilot.__lush__.sample == sample
-    progressed = socket.private.lush_view.actors.pilot.active_course.progress
+    progressed = socket.private.lush_view.actors["pilot"].active_course.progress
     assert progressed.sampled_at >= original_sampled_at
     assert progressed.step_elapsed_ms > original_progress.step_elapsed_ms
-    assert socket.private.lush_view.actors.pilot.attributes.x.value == 0
+    assert socket.private.lush_view.actors["pilot"].attributes.x.value == 0
     Process.cancel_timer(socket.private.lush_view.actor_tick_timer)
   end
 
   test "replacing a course lazily advances only that actor before publishing the replacement" do
     socket = course_runtime_socket(include_drone?: true)
     runtime = socket.private.lush_view
-    sampled_at = runtime.actors.pilot.active_course.started_at
-    drone_before = runtime.actors.drone
+    sampled_at = runtime.actors["pilot"].active_course.started_at
+    drone_before = runtime.actors["drone"]
     drone_sample = socket.assigns.lush.drone.__lush__.sample
 
     assert {:ok, socket} =
@@ -402,14 +402,14 @@ defmodule LushView.ActorRuntimeTest do
              )
 
     updated = socket.private.lush_view
-    assert updated.actors.pilot.attributes.x.value == 50
-    assert updated.actors.pilot.active_course.origin.x == 50
-    assert updated.actors.pilot.active_course.progress.sampled_at == sampled_at + 500
+    assert updated.actors["pilot"].attributes.x.value == 50
+    assert updated.actors["pilot"].active_course.origin.x == 50
+    assert updated.actors["pilot"].active_course.progress.sampled_at == sampled_at + 500
 
-    assert updated.actors.drone.active_course.progress.sampled_at ==
+    assert updated.actors["drone"].active_course.progress.sampled_at ==
              drone_before.active_course.progress.sampled_at
 
-    assert updated.actors.drone.attributes.y.value == drone_before.attributes.y.value
+    assert updated.actors["drone"].attributes.y.value == drone_before.attributes.y.value
     assert socket.assigns.lush.drone.__lush__.sample == drone_sample
     assert socket.assigns.lush.drone.y == drone_before.attributes.y.value
   end
@@ -417,8 +417,8 @@ defmodule LushView.ActorRuntimeTest do
   test "reconciliation lazily advances only the actor being reconciled" do
     socket = course_runtime_socket(include_drone?: true)
     runtime = socket.private.lush_view
-    sampled_at = runtime.actors.pilot.active_course.started_at
-    drone_before = runtime.actors.drone
+    sampled_at = runtime.actors["pilot"].active_course.started_at
+    drone_before = runtime.actors["drone"]
     drone_sample = socket.assigns.lush.drone.__lush__.sample
 
     assert {:ok, socket} =
@@ -430,13 +430,13 @@ defmodule LushView.ActorRuntimeTest do
              )
 
     updated = socket.private.lush_view
-    assert updated.actors.pilot.attributes.x.value == 50
-    assert updated.actors.pilot.active_course.progress.sampled_at == sampled_at + 500
+    assert updated.actors["pilot"].attributes.x.value == 50
+    assert updated.actors["pilot"].active_course.progress.sampled_at == sampled_at + 500
 
-    assert updated.actors.drone.active_course.progress.sampled_at ==
+    assert updated.actors["drone"].active_course.progress.sampled_at ==
              drone_before.active_course.progress.sampled_at
 
-    assert updated.actors.drone.attributes.y.value == drone_before.attributes.y.value
+    assert updated.actors["drone"].attributes.y.value == drone_before.attributes.y.value
     assert socket.assigns.lush.drone.__lush__.sample == drone_sample
     assert socket.assigns.lush.drone.y == drone_before.attributes.y.value
   end
@@ -469,8 +469,8 @@ defmodule LushView.ActorRuntimeTest do
       )
 
     runtime = socket.private.lush_view
-    sampled_at = runtime.actors.pilot.active_course.started_at
-    drone_before = runtime.actors.drone
+    sampled_at = runtime.actors["pilot"].active_course.started_at
+    drone_before = runtime.actors["drone"]
     drone_sample = socket.assigns.lush.drone.__lush__.sample
 
     assert {:ok, socket} =
@@ -483,36 +483,36 @@ defmodule LushView.ActorRuntimeTest do
              )
 
     updated = socket.private.lush_view
-    assert updated.actors.pilot.attributes.x.value == 50
-    assert updated.actors.pilot.active_course.progress.sampled_at == sampled_at + 500
+    assert updated.actors["pilot"].attributes.x.value == 50
+    assert updated.actors["pilot"].active_course.progress.sampled_at == sampled_at + 500
 
-    assert updated.actors.drone.active_course.progress.sampled_at ==
+    assert updated.actors["drone"].active_course.progress.sampled_at ==
              drone_before.active_course.progress.sampled_at
 
-    assert updated.actors.drone.attributes.y.value == drone_before.attributes.y.value
+    assert updated.actors["drone"].attributes.y.value == drone_before.attributes.y.value
     assert socket.assigns.lush.drone.__lush__.sample == drone_sample
     assert socket.assigns.lush.drone.y == drone_before.attributes.y.value
   end
 
   test "explicit actor advancement still advances and publishes every actor" do
     socket = course_runtime_socket(include_drone?: true)
-    sampled_at = socket.private.lush_view.actors.pilot.active_course.started_at
+    sampled_at = socket.private.lush_view.actors["pilot"].active_course.started_at
 
     socket = ActorRuntime.advance(socket, sampled_at + 500)
 
     assert socket.assigns.lush.pilot.x == 50
     assert socket.assigns.lush.drone.y == 50
 
-    assert socket.private.lush_view.actors.pilot.active_course.progress.sampled_at ==
+    assert socket.private.lush_view.actors["pilot"].active_course.progress.sampled_at ==
              sampled_at + 500
 
-    assert socket.private.lush_view.actors.drone.active_course.progress.sampled_at ==
+    assert socket.private.lush_view.actors["drone"].active_course.progress.sampled_at ==
              sampled_at + 500
   end
 
   test "action courses reject undeclared actor attributes without changing the socket" do
     socket = actor_socket(%{x: %{value: 0, boundaries: {0, 100}}}, vectors: [])
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:error, "action references unknown attribute :z", ^socket} =
              LushView.set_action_course(
@@ -544,7 +544,7 @@ defmodule LushView.ActorRuntimeTest do
                1_000
              )
 
-    state = socket.private.lush_view.actors.pilot
+    state = socket.private.lush_view.actors["pilot"]
     assert state.last_client_sampled_at == 100
     assert state.targets.x == 100
     assert state.target_change_rates.x == 0
@@ -573,7 +573,7 @@ defmodule LushView.ActorRuntimeTest do
                1_600
              )
 
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
     assert actor.targets.x == 84
     assert actor.target_change_rates.x == 10
   end
@@ -591,7 +591,7 @@ defmodule LushView.ActorRuntimeTest do
 
     socket = ActorRuntime.advance(socket, 2_000)
     assert socket.assigns.lush.pilot.x == 30
-    assert socket.private.lush_view.actors.pilot.attributes.x.change_rate == -20
+    assert socket.private.lush_view.actors["pilot"].attributes.x.change_rate == -20
 
     socket = actor_socket(%{x: %{value: 0, change_rate_base: 10}})
 
@@ -605,7 +605,7 @@ defmodule LushView.ActorRuntimeTest do
 
     socket = ActorRuntime.advance(socket, 4_000)
     assert socket.assigns.lush.pilot.x == 20
-    assert socket.private.lush_view.actors.pilot.attributes.x.change_rate == 0
+    assert socket.private.lush_view.actors["pilot"].attributes.x.change_rate == 0
   end
 
   test "client-responsive reconciliation pursues a stopped endpoint over an active stop course" do
@@ -615,7 +615,7 @@ defmodule LushView.ActorRuntimeTest do
         reconciliation: %{policy: :client_responsive, snap_window_ms: 500}
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:ok, socket} =
              ActorRuntime.set_action_course(
@@ -644,7 +644,7 @@ defmodule LushView.ActorRuntimeTest do
                     0.001,
                     "the active stop course must not suppress pursuit toward the client's endpoint"
 
-    assert socket.private.lush_view.actors.pilot.attributes.x.change_rate == -180
+    assert socket.private.lush_view.actors["pilot"].attributes.x.change_rate == -180
   end
 
   test "client-authoritative policy adopts the projected client sample without server pursuit" do
@@ -667,7 +667,7 @@ defmodule LushView.ActorRuntimeTest do
                1_000
              )
 
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
     assert_in_delta actor.attributes.x.value, 25, 0.0001
     assert actor.attributes.x.change_rate == 10
     assert actor.targets == %{}
@@ -675,7 +675,7 @@ defmodule LushView.ActorRuntimeTest do
     assert is_nil(actor.target_sampled_at)
 
     socket = ActorRuntime.advance(socket, 1_500)
-    assert_in_delta socket.private.lush_view.actors.pilot.attributes.x.value, 30, 0.0001
+    assert_in_delta socket.private.lush_view.actors["pilot"].attributes.x.value, 30, 0.0001
   end
 
   test "client-authoritative samples update server state without echoing actor snapshots" do
@@ -696,6 +696,7 @@ defmodule LushView.ActorRuntimeTest do
       )
 
     _initial_snapshot = Phoenix.LiveView.Utils.get_push_events(socket)
+    socket = put_in(socket.private.live_temp.push_events, [])
 
     assert {:halt, %{accepted: true, actor: "pilot"} = reply, socket} =
              ActorRuntime.handle_event_at(
@@ -710,7 +711,7 @@ defmodule LushView.ActorRuntimeTest do
                1_000
              )
 
-    assert socket.private.lush_view.actors.pilot.attributes.x.value == 20
+    assert socket.private.lush_view.actors["pilot"].attributes.x.value == 20
     assert Phoenix.LiveView.Utils.get_push_events(socket) == []
     refute Map.has_key?(reply, :sample)
 
@@ -725,7 +726,7 @@ defmodule LushView.ActorRuntimeTest do
         reconciliation: %{policy: :client_authoritative}
       )
 
-    started_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    started_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:ok, socket} =
              ActorRuntime.set_action_course(
@@ -747,14 +748,14 @@ defmodule LushView.ActorRuntimeTest do
                started_at + 500
              )
 
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
     assert actor.attributes.x.value == 80
     assert actor.attributes.x.change_rate == 20
     assert actor.active_course.id == "configured-course"
     assert actor.active_course.progress.step_elapsed_ms == 500
 
     socket = ActorRuntime.advance(socket, started_at + 600)
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
     assert_in_delta actor.attributes.x.value, 82, 0.0001
     assert actor.active_course.id == "configured-course"
     assert actor.active_course.progress.step_elapsed_ms == 600
@@ -1068,7 +1069,7 @@ defmodule LushView.ActorRuntimeTest do
     assert Enum.map(control.courses, & &1.actor) == ["pilot", "pilot"]
     assert control.courses |> Enum.map(& &1.definition["id"]) == ["first", "second"]
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, first_reply, socket} =
              ActorRuntime.handle_event_at(
@@ -1079,11 +1080,11 @@ defmodule LushView.ActorRuntimeTest do
              )
 
     assert first_reply.accepted
-    first = socket.private.lush_view.actors.pilot.active_course
+    first = socket.private.lush_view.actors["pilot"].active_course
     assert first.id == "#{control.course_id_prefix}-1"
     assert first.started_at == sampled_at + 10
     assert first.origin == %{x: 0}
-    assert socket.private.lush_view.actors.pilot.attributes.x.value == 0
+    assert socket.private.lush_view.actors["pilot"].attributes.x.value == 0
     assert Keyword.fetch!(hd(hd(first.steps).actions).factors, :target) == 20
 
     assert {:halt, second_reply, socket} =
@@ -1095,7 +1096,7 @@ defmodule LushView.ActorRuntimeTest do
              )
 
     assert second_reply.accepted
-    second = socket.private.lush_view.actors.pilot.active_course
+    second = socket.private.lush_view.actors["pilot"].active_course
     assert second.id == "#{control.course_id_prefix}-2"
     assert Keyword.fetch!(hd(hd(second.steps).actions).factors, :target) == 40
 
@@ -1109,7 +1110,7 @@ defmodule LushView.ActorRuntimeTest do
 
     refute replay_reply.accepted
     assert replay_reply.reason == :stale_input_index
-    assert unchanged.private.lush_view.actors.pilot.active_course.id == second.id
+    assert unchanged.private.lush_view.actors["pilot"].active_course.id == second.id
 
     assert {:halt, malformed_reply, unchanged} =
              ActorRuntime.handle_event_at(
@@ -1126,7 +1127,7 @@ defmodule LushView.ActorRuntimeTest do
 
     refute malformed_reply.accepted
     assert malformed_reply.reason == :client_course_not_allowed
-    assert unchanged.private.lush_view.actors.pilot.active_course.id == second.id
+    assert unchanged.private.lush_view.actors["pilot"].active_course.id == second.id
 
     assert {:halt, injected_reply, unchanged} =
              ActorRuntime.handle_event_at(
@@ -1142,7 +1143,7 @@ defmodule LushView.ActorRuntimeTest do
 
     refute injected_reply.accepted
     assert injected_reply.reason == :client_course_not_allowed
-    assert unchanged.private.lush_view.actors.pilot.active_course.id == second.id
+    assert unchanged.private.lush_view.actors["pilot"].active_course.id == second.id
 
     assert {:halt, gap_reply, with_gap} =
              ActorRuntime.handle_event_at(
@@ -1154,7 +1155,7 @@ defmodule LushView.ActorRuntimeTest do
 
     assert gap_reply.accepted
 
-    assert with_gap.private.lush_view.actors.pilot.active_course.id ==
+    assert with_gap.private.lush_view.actors["pilot"].active_course.id ==
              "#{control.course_id_prefix}-4"
 
     assert {:ok, disabled} = ActorRuntime.set_control_enabled(with_gap, :sequence, false)
@@ -1188,7 +1189,7 @@ defmodule LushView.ActorRuntimeTest do
         controls: [motion: [type: :trigger, courses: [{:pilot, stop_course}]]]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, reply, socket} =
              ActorRuntime.handle_event_at(
@@ -1210,11 +1211,11 @@ defmodule LushView.ActorRuntimeTest do
     assert reply.accepted, inspect(reply)
     refute Map.get(reply, :pending, false)
 
-    assert socket.private.lush_view.actors.pilot.active_course.id ==
+    assert socket.private.lush_view.actors["pilot"].active_course.id ==
              "#{socket.private.lush_view.controls.motion.course_id_prefix}-1"
 
-    assert socket.private.lush_view.actors.pilot.active_course.origin == %{x: 2.0}
-    assert socket.private.lush_view.actors.pilot.attributes.x.value == 2.0
+    assert socket.private.lush_view.actors["pilot"].active_course.origin == %{x: 2.0}
+    assert socket.private.lush_view.actors["pilot"].attributes.x.value == 2.0
   end
 
   test "furthest-progress rejects a cursor whose remaining time exceeds its step" do
@@ -1250,7 +1251,7 @@ defmodule LushView.ActorRuntimeTest do
         ]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, reply, unchanged} =
              ActorRuntime.handle_event_at(
@@ -1269,7 +1270,7 @@ defmodule LushView.ActorRuntimeTest do
 
     refute reply.accepted
     assert reply.reason == :invalid_course_progress
-    assert unchanged.private.lush_view.actors.pilot.active_course.id == "shared-cycle"
+    assert unchanged.private.lush_view.actors["pilot"].active_course.id == "shared-cycle"
   end
 
   test "furthest-progress rejects a malformed future-step cursor without rewinding server state" do
@@ -1302,7 +1303,7 @@ defmodule LushView.ActorRuntimeTest do
         controls: [motion: [type: :trigger, courses: [{:pilot, hold_course}]]]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, reply, socket} =
              ActorRuntime.handle_event_at(
@@ -1322,7 +1323,7 @@ defmodule LushView.ActorRuntimeTest do
     assert reply.pending
     socket = ActorRuntime.advance(socket, sampled_at)
 
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
 
     assert actor.active_course.id ==
              "#{socket.private.lush_view.controls.motion.course_id_prefix}-1"
@@ -1366,7 +1367,7 @@ defmodule LushView.ActorRuntimeTest do
         controls: [motion: [type: :trigger, courses: [{:pilot, hold_course}]]]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, reply, socket} =
              ActorRuntime.handle_event_at(
@@ -1386,13 +1387,13 @@ defmodule LushView.ActorRuntimeTest do
 
     assert reply.accepted
     assert reply.pending
-    assert socket.private.lush_view.actors.pilot.active_course.id == "accumulating-repeat"
-    assert socket.private.lush_view.actors.pilot.attributes.x.value == 0
+    assert socket.private.lush_view.actors["pilot"].active_course.id == "accumulating-repeat"
+    assert socket.private.lush_view.actors["pilot"].attributes.x.value == 0
 
     socket =
       Enum.reduce(1..3, socket, fn _, socket -> ActorRuntime.advance(socket, sampled_at) end)
 
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
 
     assert actor.active_course.id ==
              "#{socket.private.lush_view.controls.motion.course_id_prefix}-1"
@@ -1436,7 +1437,7 @@ defmodule LushView.ActorRuntimeTest do
         ]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, pending_reply, socket} =
              ActorRuntime.handle_event_at(
@@ -1465,7 +1466,7 @@ defmodule LushView.ActorRuntimeTest do
 
     assert latest_reply.accepted
     refute Map.get(latest_reply, :pending, false)
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
 
     assert actor.active_course.id ==
              "#{socket.private.lush_view.controls.motion.course_id_prefix}-2"
@@ -1508,7 +1509,7 @@ defmodule LushView.ActorRuntimeTest do
         ]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, first_reply, socket} =
              ActorRuntime.handle_event_at(
@@ -1545,7 +1546,7 @@ defmodule LushView.ActorRuntimeTest do
     assert second_reply.accepted
     refute Map.get(second_reply, :pending, false)
 
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
 
     assert actor.active_course.id ==
              "#{socket.private.lush_view.controls.motion.course_id_prefix}-2"
@@ -1597,7 +1598,7 @@ defmodule LushView.ActorRuntimeTest do
         ]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, first_reply, socket} =
              ActorRuntime.handle_event_at(
@@ -1636,7 +1637,7 @@ defmodule LushView.ActorRuntimeTest do
     socket =
       Enum.reduce(1..4, socket, fn _, socket -> ActorRuntime.advance(socket, sampled_at) end)
 
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
 
     assert actor.active_course.id ==
              "#{socket.private.lush_view.controls.motion.course_id_prefix}-2"
@@ -1728,7 +1729,7 @@ defmodule LushView.ActorRuntimeTest do
           controls: [motion: [type: :trigger, courses: [{:pilot, stop_course}]]]
         )
 
-      sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+      sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
       assert {:halt, reply, socket} =
                ActorRuntime.handle_event_at(
@@ -1745,11 +1746,11 @@ defmodule LushView.ActorRuntimeTest do
       assert reply.accepted == accepted?
 
       if accepted? do
-        assert socket.private.lush_view.actors.pilot.active_course.origin == %{x: 1.0}
-        assert socket.private.lush_view.actors.pilot.attributes.x.value == 1.0
+        assert socket.private.lush_view.actors["pilot"].active_course.origin == %{x: 1.0}
+        assert socket.private.lush_view.actors["pilot"].attributes.x.value == 1.0
       else
         assert reply.reason == :invalid_course_progress
-        assert socket.private.lush_view.actors.pilot.active_course.id == "shared-cycle"
+        assert socket.private.lush_view.actors["pilot"].active_course.id == "shared-cycle"
       end
     end
   end
@@ -1781,7 +1782,7 @@ defmodule LushView.ActorRuntimeTest do
         controls: [motion: [type: :trigger, courses: [{:pilot, hold_course}]]]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
     _initial_pushes = Phoenix.LiveView.Utils.get_push_events(socket)
 
     assert {:halt, reply, socket} =
@@ -1884,7 +1885,7 @@ defmodule LushView.ActorRuntimeTest do
         ]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
     [["lush:actor_snapshot", snapshot]] = Phoenix.LiveView.Utils.get_push_events(socket)
     control = snapshot.controls["pointer"]
     assert control.type == "mousemove"
@@ -1901,28 +1902,28 @@ defmodule LushView.ActorRuntimeTest do
              )
 
     assert reply.accepted
-    course = socket.private.lush_view.actors.pilot.active_course
+    course = socket.private.lush_view.actors["pilot"].active_course
     assert course.id == "#{control.course_id_prefix}-1"
     assert course.origin == %{x: 10, y: 10}
 
     distance = :math.sqrt(70 * 70 + 40 * 40)
     socket = ActorRuntime.advance(socket, sampled_at + 1)
-    started = socket.private.lush_view.actors.pilot
+    started = socket.private.lush_view.actors["pilot"]
     assert_in_delta started.attributes.x.change_rate, 20 * 70 / distance, 1.0e-10
     assert_in_delta started.attributes.y.change_rate, 10 * 40 / distance, 1.0e-10
 
     socket = ActorRuntime.advance(socket, sampled_at + 1_000)
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
     assert_in_delta actor.attributes.x.value, 10 + 20 * 70 / distance * 1.0, 1.0e-10
     assert_in_delta actor.attributes.y.value, 10 + 10 * 40 / distance * 1.0, 1.0e-10
 
     socket = ActorRuntime.advance(socket, sampled_at + 5_000)
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
     assert actor.attributes.x.value == 80
     assert_in_delta actor.attributes.y.value, 10 + 10 * 40 / distance * 5.0, 1.0e-10
 
     socket = ActorRuntime.advance(socket, sampled_at + 9_000)
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
     assert actor.attributes.x.value == 80
     assert actor.attributes.y.value == 50
     assert actor.active_course_completed?
@@ -1958,7 +1959,7 @@ defmodule LushView.ActorRuntimeTest do
     assert pointer_control.input_index == 0
     assert is_binary(pointer_control.course_id_prefix)
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:ok, socket} =
              LushView.set_action_course(
@@ -1981,7 +1982,7 @@ defmodule LushView.ActorRuntimeTest do
              )
 
     assert reply.accepted
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
     assert actor.attributes.x.value == 100
     assert actor.attributes.y.value == -10
     assert is_nil(actor.active_course)
@@ -2009,7 +2010,7 @@ defmodule LushView.ActorRuntimeTest do
         ]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, rejected, socket} =
              ActorRuntime.handle_event_at(
@@ -2043,8 +2044,8 @@ defmodule LushView.ActorRuntimeTest do
     refute stale.accepted
     assert stale.reason == :stale_input_index
 
-    assert unchanged.private.lush_view.actors.pilot.active_course.id ==
-             socket.private.lush_view.actors.pilot.active_course.id
+    assert unchanged.private.lush_view.actors["pilot"].active_course.id ==
+             socket.private.lush_view.actors["pilot"].active_course.id
   end
 
   test "control inputs validate bindings and derive normalized rates from configured bases" do
@@ -2058,7 +2059,7 @@ defmodule LushView.ActorRuntimeTest do
         move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:ok, socket} =
              ActorRuntime.apply_control_input(
@@ -2069,7 +2070,7 @@ defmodule LushView.ActorRuntimeTest do
                sampled_at + 100
              )
 
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
     assert actor.attributes.x.change_rate == 10
     assert actor.attributes.y.change_rate == 0
     assert socket.assigns.lush.pilot.x == 0
@@ -2088,7 +2089,7 @@ defmodule LushView.ActorRuntimeTest do
         move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:ok, socket} =
              ActorRuntime.apply_control_input(
@@ -2099,8 +2100,8 @@ defmodule LushView.ActorRuntimeTest do
                sampled_at
              )
 
-    assert socket.private.lush_view.actors.pilot.attributes.x.change_rate == 10
-    assert socket.private.lush_view.actors.pilot.attributes.y.change_rate == 0
+    assert socket.private.lush_view.actors["pilot"].attributes.x.change_rate == 10
+    assert socket.private.lush_view.actors["pilot"].attributes.y.change_rate == 0
 
     assert {:ok, socket} =
              ActorRuntime.apply_control_input(
@@ -2111,8 +2112,8 @@ defmodule LushView.ActorRuntimeTest do
                sampled_at
              )
 
-    assert socket.private.lush_view.actors.pilot.attributes.x.change_rate == 12
-    assert socket.private.lush_view.actors.pilot.attributes.y.change_rate == 8
+    assert socket.private.lush_view.actors["pilot"].attributes.x.change_rate == 12
+    assert socket.private.lush_view.actors["pilot"].attributes.y.change_rate == 8
   end
 
   test "simultaneous control inputs add vector fractions before normalization" do
@@ -2124,7 +2125,7 @@ defmodule LushView.ActorRuntimeTest do
         second: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:ok, socket} =
              ActorRuntime.apply_control_input(
@@ -2144,11 +2145,11 @@ defmodule LushView.ActorRuntimeTest do
                sampled_at
              )
 
-    assert_in_delta socket.private.lush_view.actors.pilot.attributes.x.change_rate,
+    assert_in_delta socket.private.lush_view.actors["pilot"].attributes.x.change_rate,
                     14.1421356,
                     0.0001
 
-    assert_in_delta socket.private.lush_view.actors.pilot.attributes.y.change_rate,
+    assert_in_delta socket.private.lush_view.actors["pilot"].attributes.y.change_rate,
                     7.0710678,
                     0.0001
   end
@@ -2161,7 +2162,7 @@ defmodule LushView.ActorRuntimeTest do
         fade: [type: :keyboard, inputs: [{:pilot, :attribute, :opacity}]]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.opacity.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.opacity.sampled_at
 
     assert {:ok, socket} =
              ActorRuntime.apply_control_input(
@@ -2172,7 +2173,7 @@ defmodule LushView.ActorRuntimeTest do
                sampled_at
              )
 
-    assert socket.private.lush_view.actors.pilot.attributes.opacity.change_rate == 0
+    assert socket.private.lush_view.actors["pilot"].attributes.opacity.change_rate == 0
 
     assert {:ok, socket} =
              ActorRuntime.apply_control_input(
@@ -2183,7 +2184,7 @@ defmodule LushView.ActorRuntimeTest do
                sampled_at
              )
 
-    assert socket.private.lush_view.actors.pilot.attributes.opacity.change_rate == 0.25
+    assert socket.private.lush_view.actors["pilot"].attributes.opacity.change_rate == 0.25
   end
 
   test "disabled control rejects new inputs atomically and leaves active runtime behavior intact" do
@@ -2194,7 +2195,7 @@ defmodule LushView.ActorRuntimeTest do
         move: [type: :keyboard, enabled: false, inputs: [{:pilot, :vector, :direction}]]
       )
 
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
 
     {:ok, active_course} =
       ActionCourse.start_course(
@@ -2210,7 +2211,7 @@ defmodule LushView.ActorRuntimeTest do
     actor =
       Map.put(actor, :active_course, active_course)
 
-    socket = put_in(socket.private.lush_view.actors.pilot, actor)
+    socket = put_in(socket.private.lush_view.actors["pilot"], actor)
 
     assert {:error, :control_disabled, ^socket} =
              ActorRuntime.apply_control_input(
@@ -2223,7 +2224,7 @@ defmodule LushView.ActorRuntimeTest do
 
     assert {:ok, socket} = ActorRuntime.set_control_enabled(socket, :move, true)
     assert socket.assigns.lush.pilot.__lush__.controls.move.enabled
-    assert socket.private.lush_view.actors.pilot.active_course.id == "course-1"
+    assert socket.private.lush_view.actors["pilot"].active_course.id == "course-1"
 
     assert {:ok, socket} =
              ActorRuntime.apply_control_input(
@@ -2234,8 +2235,8 @@ defmodule LushView.ActorRuntimeTest do
                actor.attributes.x.sampled_at + 100
              )
 
-    assert socket.private.lush_view.actors.pilot.attributes.x.change_rate == 10
-    assert socket.private.lush_view.actors.pilot.active_course.id == "course-1"
+    assert socket.private.lush_view.actors["pilot"].attributes.x.change_rate == 10
+    assert socket.private.lush_view.actors["pilot"].active_course.id == "course-1"
   end
 
   test "control input rejects unknown or unbound targets without changing the socket" do
@@ -2246,7 +2247,7 @@ defmodule LushView.ActorRuntimeTest do
         move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:error, :unknown_control, ^socket} =
              ActorRuntime.apply_control_input(
@@ -2275,7 +2276,7 @@ defmodule LushView.ActorRuntimeTest do
         move: [type: :keyboard, inputs: [{:pilot, :vector, :direction}]]
       )
 
-    sampled_at = socket.private.lush_view.actors.pilot.attributes.x.sampled_at
+    sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
 
     assert {:halt, %{accepted: true, actor: "pilot", sample: _}, socket} =
              ActorRuntime.handle_event_at(
@@ -2297,7 +2298,7 @@ defmodule LushView.ActorRuntimeTest do
                sampled_at + 100
              )
 
-    actor = socket.private.lush_view.actors.pilot
+    actor = socket.private.lush_view.actors["pilot"]
     assert actor.attributes.x.change_rate == 10
     assert actor.attributes.y.change_rate == 0
   end

@@ -85,7 +85,7 @@ defmodule LushView.ActorRuntime do
     runtime = runtime(socket)
     actor_string = Map.get(params, "actor") || Map.get(params, :actor)
 
-    case declared_actor(runtime, actor_string) do
+    case declared_actor(runtime, actor_string, param(params, :generation)) do
       nil ->
         {:halt, %{accepted: false}, socket}
 
@@ -152,6 +152,9 @@ defmodule LushView.ActorRuntime do
 
   def handle_event_at(_event, _params, socket, _now_ms), do: {:cont, socket}
 
+  defp valid_control_revision?(params, control),
+    do: param(params, :revision, 0) == Map.get(control, :revision, 0)
+
   defp trigger_control(params, socket, now_ms) do
     runtime = runtime(socket)
     controls = Map.get(runtime, :controls, %{})
@@ -161,6 +164,7 @@ defmodule LushView.ActorRuntime do
     with control when is_map(control) <- Map.get(controls, control_name),
          true <- control.type == :trigger || {:error, :wrong_control_type},
          true <- Map.get(control, :enabled, true) || {:error, :control_disabled},
+         true <- valid_control_revision?(params, control) || {:error, :stale_control},
          {:ok, index} <- input_index,
          true <- index > Map.get(control, :input_index, 0) || {:error, :stale_input_index},
          true <- not client_course_supplied?(params) || {:error, :client_course_not_allowed},
@@ -400,6 +404,7 @@ defmodule LushView.ActorRuntime do
     with control when is_map(control) <- Map.get(controls, control_name),
          true <- control.type == :mousemove || {:error, :wrong_control_type},
          true <- Map.get(control, :enabled, true) || {:error, :control_disabled},
+         true <- valid_control_revision?(params, control) || {:error, :stale_control},
          {:ok, index} <- input_index,
          true <- index > Map.get(control, :input_index, 0) || {:error, :stale_input_index},
          [{actor_name, :vector, vector_name}] <- Map.get(control, :inputs, []),
@@ -551,7 +556,8 @@ defmodule LushView.ActorRuntime do
       accepted: true,
       control: Atom.to_string(control_name),
       input_index: index,
-      actor: Atom.to_string(actor_name),
+      actor: actor_name,
+      generation: actor_state.generation,
       sample: actor_sample(actor_state, now_ms, runtime(socket))
     }
 
@@ -601,83 +607,14 @@ defmodule LushView.ActorRuntime do
   @doc false
   def initialize(
         socket,
-        %{actors: actors, controls: controls},
+        %{actors: actors, controls: controls} = config,
         assign_name,
         sampled_at \\ System.monotonic_time(:millisecond)
       )
       when is_atom(assign_name) and not is_nil(assign_name) and is_number(sampled_at) do
     actor_states =
       Map.new(actors, fn {actor_name, actor_config} ->
-        attributes =
-          Map.new(actor_config.attributes, fn {attribute, definition} ->
-            {attribute,
-             %{
-               value: Map.fetch!(definition, :value),
-               change_rate: Map.get(definition, :change_rate) || 0,
-               uncontrolled_change_rate: Map.get(definition, :change_rate) || 0,
-               change_rate_base: Map.get(definition, :change_rate_base),
-               boundaries: Map.get(definition, :boundaries),
-               sampled_at: sampled_at
-             }}
-          end)
-
-        {active_course, attributes, course_completed?} =
-          case Map.get(actor_config, :initial_course) do
-            nil ->
-              {nil, attributes, false}
-
-            definition ->
-              course =
-                case ActionCourse.start_course(
-                       definition,
-                       actor_config.attributes,
-                       sampled_at,
-                       actor_config.vectors
-                     ) do
-                  {:ok, course} ->
-                    course
-
-                  {:error, reason} ->
-                    raise ArgumentError,
-                          "invalid initial action course for actor #{inspect(actor_name)}: #{reason}"
-                end
-
-              values = Map.new(attributes, fn {name, state} -> {name, state.value} end)
-              sample = advance_action_course_safely(course, values, sampled_at)
-              invalid? = not is_nil(Map.get(sample, :invalid_reason))
-
-              attributes =
-                Map.new(attributes, fn {name, state} ->
-                  {name,
-                   %{
-                     state
-                     | value: Map.fetch!(sample.values, name),
-                       change_rate: Map.fetch!(sample.change_rates, name)
-                   }}
-                end)
-
-              {if(invalid?, do: nil, else: sample.course), attributes,
-               sample.completed? or invalid?}
-          end
-
-        {actor_name,
-         %{
-           name: actor_name,
-           attributes: attributes,
-           vectors:
-             Map.new(actor_config.vectors, fn {name, dimensions} ->
-               {name, Tuple.to_list(dimensions)}
-             end),
-           targets: %{},
-           target_change_rates: %{},
-           target_sampled_at: nil,
-           last_client_sampled_at: nil,
-           reconciliation: Map.get(actor_config, :reconciliation),
-           active_course: active_course,
-           active_course_completed?: course_completed?,
-           pending_action_course: nil,
-           furthest_progress_decision: nil
-         }}
+        {actor_name, build_actor_state(actor_name, actor_config, sampled_at, 1)}
       end)
 
     controls =
@@ -696,12 +633,262 @@ defmodule LushView.ActorRuntime do
       update_runtime(socket, %{
         @actors_key => actor_states,
         @assign_key => assign_name,
+        actor_assign_keys: Map.get(config, :assign_keys, %{}),
+        actor_generations: Map.new(actors, fn {name, _} -> {name, 1} end),
         controls: controls,
         control_contributions: %{}
       })
 
     socket = publish_actor_snapshots(socket, actor_states, sampled_at)
     schedule_actor_tick(socket)
+  end
+
+  defp build_actor_state(actor_name, actor_config, sampled_at, generation) do
+    attributes =
+      Map.new(actor_config.attributes, fn {attribute, definition} ->
+        {attribute,
+         %{
+           value: Map.fetch!(definition, :value),
+           change_rate: Map.get(definition, :change_rate) || 0,
+           uncontrolled_change_rate: Map.get(definition, :change_rate) || 0,
+           change_rate_base: Map.get(definition, :change_rate_base),
+           boundaries: Map.get(definition, :boundaries),
+           sampled_at: sampled_at
+         }}
+      end)
+
+    {active_course, attributes, course_completed?} =
+      case Map.get(actor_config, :initial_course) do
+        nil ->
+          {nil, attributes, false}
+
+        definition ->
+          course =
+            case ActionCourse.start_course(
+                   definition,
+                   actor_config.attributes,
+                   sampled_at,
+                   actor_config.vectors
+                 ) do
+              {:ok, course} ->
+                course
+
+              {:error, reason} ->
+                raise ArgumentError,
+                      "invalid initial action course for actor #{inspect(actor_name)}: #{reason}"
+            end
+
+          values = Map.new(attributes, fn {name, state} -> {name, state.value} end)
+          sample = advance_action_course_safely(course, values, sampled_at)
+          invalid? = not is_nil(Map.get(sample, :invalid_reason))
+
+          attributes =
+            Map.new(attributes, fn {name, state} ->
+              {name,
+               %{
+                 state
+                 | value: Map.fetch!(sample.values, name),
+                   change_rate: Map.fetch!(sample.change_rates, name)
+               }}
+            end)
+
+          {if(invalid?, do: nil, else: sample.course), attributes, sample.completed? or invalid?}
+      end
+
+    %{
+      name: actor_name,
+      generation: generation,
+      attributes: attributes,
+      vectors:
+        Map.new(actor_config.vectors, fn {name, dimensions} ->
+          {name, Tuple.to_list(dimensions)}
+        end),
+      targets: %{},
+      target_change_rates: %{},
+      target_sampled_at: nil,
+      last_client_sampled_at: nil,
+      reconciliation: Map.get(actor_config, :reconciliation),
+      active_course: active_course,
+      active_course_completed?: course_completed?,
+      pending_action_course: nil,
+      furthest_progress_decision: nil
+    }
+  end
+
+  @doc "Creates a single actor without changing any other actor or marking assigns dirty."
+  def create_actor(socket, actor_id, options, now_ms \\ System.monotonic_time(:millisecond)) do
+    id = LushView.Actor.actor_id!(actor_id)
+    runtime = runtime(socket)
+    actors = Map.get(runtime, @actors_key, %{})
+    assign_name = Map.get(runtime, @assign_key)
+    current = Map.get(socket.assigns, assign_name, %{})
+
+    cond do
+      is_nil(assign_name) ->
+        {:error, :not_initialized, socket}
+
+      Map.has_key?(actors, id) ->
+        {:error, :actor_exists, socket}
+
+      Map.has_key?(current, id) ->
+        {:error, :actor_assign_exists, socket}
+
+      true ->
+        config = LushView.Actor.validate!(actors: [{id, options}]).actors[id]
+        generations = Map.get(runtime, :actor_generations, %{})
+        generation = Map.get(generations, id, 1) + 1
+        actor = build_actor_state(id, config, now_ms, generation)
+        metadata = %{name: id, generation: generation, config: config, controls: %{}}
+
+        socket =
+          put_assign_silently(socket, assign_name, Map.put(current, id, %{__lush__: metadata}))
+
+        socket =
+          update_runtime(socket, %{
+            @actors_key => Map.put(actors, id, actor),
+            actor_generations: Map.put(generations, id, generation),
+            actor_assign_keys: Map.put(Map.get(runtime, :actor_assign_keys, %{}), id, id)
+          })
+
+        socket =
+          project_actor_samples(
+            socket,
+            assign_name,
+            Map.fetch!(socket.assigns, assign_name),
+            %{id => actor},
+            now_ms,
+            true
+          )
+
+        socket = send_actor_snapshot(socket, id, actor, now_ms)
+        {:ok, schedule_actor_tick(socket)}
+    end
+  end
+
+  @doc "Destroys one actor, its course and its control contributions."
+  def destroy_actor(socket, actor_id) do
+    id = LushView.Actor.actor_id!(actor_id)
+    runtime = runtime(socket)
+    actors = Map.get(runtime, @actors_key, %{})
+
+    case Map.get(actors, id) do
+      nil ->
+        {:error, :unknown_actor, socket}
+
+      actor ->
+        controls = Map.get(runtime, :controls, %{})
+
+        affected =
+          Map.filter(controls, fn {_name, control} -> id in control_actor_names(control) end)
+
+        controls =
+          Map.new(controls, fn {name, control} ->
+            control =
+              control
+              |> Map.update(:inputs, [], &Enum.reject(&1, fn {owner, _, _} -> owner == id end))
+              |> then(fn c ->
+                if Map.has_key?(c, :courses),
+                  do:
+                    Map.update!(c, :courses, &Enum.reject(&1, fn {owner, _} -> owner == id end)),
+                  else: c
+              end)
+
+            control =
+              if Map.has_key?(affected, name),
+                do: Map.update(control, :revision, 1, &(&1 + 1)),
+                else: control
+
+            {name, control}
+          end)
+
+        contributions =
+          Map.get(runtime, :control_contributions, %{})
+          |> Map.reject(fn {{_control, owner, _kind, _name}, _} -> owner == id end)
+
+        assign_name = Map.fetch!(runtime, @assign_key)
+        keys = Map.get(runtime, :actor_assign_keys, %{})
+        assign_key = Map.get(keys, id, id)
+        current = Map.fetch!(socket.assigns, assign_name) |> Map.delete(assign_key)
+        socket = put_assign_silently(socket, assign_name, current)
+
+        socket =
+          update_runtime(socket, %{
+            @actors_key => Map.delete(actors, id),
+            controls: controls,
+            control_contributions: contributions,
+            actor_assign_keys: Map.delete(keys, id),
+            furthest_progress_decisions:
+              Map.delete(Map.get(runtime, :furthest_progress_decisions, %{}), id)
+          })
+
+        peers =
+          affected
+          |> Map.values()
+          |> Enum.flat_map(&control_actor_names/1)
+          |> Enum.reject(&(&1 == id))
+          |> Enum.uniq()
+
+        socket =
+          Enum.reduce(peers, socket, fn peer, acc ->
+            case Map.get(Map.fetch!(runtime(acc), @actors_key), peer) do
+              nil ->
+                acc
+
+              state ->
+                key = Map.get(Map.get(runtime(acc), :actor_assign_keys, %{}), peer, peer)
+                values = Map.fetch!(acc.assigns, assign_name)
+
+                values =
+                  update_in(values, [Access.key(key), :__lush__], fn metadata ->
+                    Map.put(metadata, :controls, actor_controls(controls, peer))
+                  end)
+
+                acc = put_assign_silently(acc, assign_name, values)
+
+                if Phoenix.LiveView.connected?(acc) do
+                  push_event(acc, "lush:actor_controls", %{
+                    actor: peer,
+                    generation: state.generation,
+                    controls: serializable_controls(actor_controls(controls, peer)),
+                    control_inputs: control_input_snapshot(runtime(acc), state)
+                  })
+                else
+                  acc
+                end
+            end
+          end)
+
+        socket =
+          if Phoenix.LiveView.connected?(socket),
+            do:
+              push_event(socket, "lush:actor_removed", %{actor: id, generation: actor.generation}),
+            else: socket
+
+        {:ok, stop_actor_tick_if_idle(socket)}
+    end
+  end
+
+  defp stop_actor_tick_if_idle(socket) do
+    runtime = runtime(socket)
+    timer = Map.get(runtime, :actor_tick_timer)
+
+    if is_reference(timer) and not actor_tick_active?(runtime) do
+      case Process.cancel_timer(timer) do
+        false -> socket
+        _ -> update_runtime(socket, %{actor_tick_scheduled?: false, actor_tick_timer: nil})
+      end
+    else
+      socket
+    end
+  end
+
+  defp put_assign_silently(socket, name, value),
+    do: %{socket | assigns: Map.put(socket.assigns, name, value)}
+
+  defp send_actor_snapshot(socket, id, actor, now_ms) do
+    if Phoenix.LiveView.connected?(socket),
+      do: push_event(socket, @snapshot_event, actor_snapshot(id, actor, now_ms, runtime(socket))),
+      else: socket
   end
 
   @doc "Applies a validated input and recomputes rates from all active control contributions."
@@ -716,12 +903,14 @@ defmodule LushView.ActorRuntime do
   def apply_control_input(
         socket,
         control_name,
-        {actor_name, kind, target_name} = binding,
+        {actor_name, kind, target_name},
         input,
         now_ms
       )
-      when is_atom(control_name) and is_atom(actor_name) and kind in [:attribute, :vector] and
+      when is_atom(control_name) and (is_atom(actor_name) or is_binary(actor_name)) and
+             kind in [:attribute, :vector] and
              is_atom(target_name) and is_number(now_ms) do
+    binding = {LushView.Actor.actor_id!(actor_name), kind, target_name}
     do_apply_control_input(socket, control_name, binding, input, now_ms, true)
   end
 
@@ -749,48 +938,75 @@ defmodule LushView.ActorRuntime do
         socket = advance_actor(socket, actor_name, now_ms)
         actor_state = get_in(runtime(socket), [@actors_key, actor_name])
         state = Map.fetch!(actor_state.attributes, target_name)
-        {value, rate} = clamp_and_constrain(state.value + contribution.delta, state.change_rate, state.boundaries)
-        attributes = Map.put(actor_state.attributes, target_name, %{state | value: value, change_rate: rate, sampled_at: now_ms})
-        actor_state = %{actor_state | attributes: attributes, active_course: nil, active_course_completed?: true,
-          targets: Map.delete(actor_state.targets, target_name), target_change_rates: Map.delete(actor_state.target_change_rates, target_name), target_sampled_at: now_ms}
+
+        {value, rate} =
+          clamp_and_constrain(
+            state.value + contribution.delta,
+            state.change_rate,
+            state.boundaries
+          )
+
+        attributes =
+          Map.put(actor_state.attributes, target_name, %{
+            state
+            | value: value,
+              change_rate: rate,
+              sampled_at: now_ms
+          })
+
+        actor_state = %{
+          actor_state
+          | attributes: attributes,
+            active_course: nil,
+            active_course_completed?: true,
+            targets: Map.delete(actor_state.targets, target_name),
+            target_change_rates: Map.delete(actor_state.target_change_rates, target_name),
+            target_sampled_at: now_ms
+        }
+
         socket = update_actor_state(socket, actor_name, actor_state)
-        socket = if publish?, do: publish_actor_snapshots(socket, %{actor_name => actor_state}, now_ms), else: update_actor_assign(socket, %{actor_name => actor_state}, now_ms)
+
+        socket =
+          if publish?,
+            do: publish_actor_snapshots(socket, %{actor_name => actor_state}, now_ms),
+            else: update_actor_assign(socket, %{actor_name => actor_state}, now_ms)
+
         {:ok, schedule_actor_tick(socket)}
       else
-      contribution_key = {control_name, actor_name, kind, target_name}
+        contribution_key = {control_name, actor_name, kind, target_name}
 
-      contributions =
-        Map.put(Map.get(runtime, :control_contributions, %{}), contribution_key, contribution)
+        contributions =
+          Map.put(Map.get(runtime, :control_contributions, %{}), contribution_key, contribution)
 
-      case control_rates_for_actor(actor_state, actor_name, contributions) do
-        {:error, reason} ->
-          {:error, reason, socket}
+        case control_rates_for_actor(actor_state, actor_name, contributions) do
+          {:error, reason} ->
+            {:error, reason, socket}
 
-        {:ok, rates} ->
-          socket = advance_actor(socket, actor_name, now_ms)
-          runtime = runtime(socket)
-          actor_state = get_in(runtime, [@actors_key, actor_name])
-          actor_state = apply_control_rates(actor_state, rates)
-          controlled_attributes = Map.keys(rates)
+          {:ok, rates} ->
+            socket = advance_actor(socket, actor_name, now_ms)
+            runtime = runtime(socket)
+            actor_state = get_in(runtime, [@actors_key, actor_name])
+            actor_state = apply_control_rates(actor_state, rates)
+            controlled_attributes = Map.keys(rates)
 
-          actor_state = %{
-            actor_state
-            | targets: Map.drop(actor_state.targets, controlled_attributes),
-              target_change_rates:
-                Map.drop(actor_state.target_change_rates, controlled_attributes),
-              target_sampled_at: now_ms
-          }
+            actor_state = %{
+              actor_state
+              | targets: Map.drop(actor_state.targets, controlled_attributes),
+                target_change_rates:
+                  Map.drop(actor_state.target_change_rates, controlled_attributes),
+                target_sampled_at: now_ms
+            }
 
-          socket = update_actor_state(socket, actor_name, actor_state)
-          socket = update_runtime(socket, %{control_contributions: contributions})
+            socket = update_actor_state(socket, actor_name, actor_state)
+            socket = update_runtime(socket, %{control_contributions: contributions})
 
-          socket =
-            if publish?,
-              do: publish_actor_snapshots(socket, %{actor_name => actor_state}, now_ms),
-              else: update_actor_assign(socket, %{actor_name => actor_state}, now_ms)
+            socket =
+              if publish?,
+                do: publish_actor_snapshots(socket, %{actor_name => actor_state}, now_ms),
+                else: update_actor_assign(socket, %{actor_name => actor_state}, now_ms)
 
-          {:ok, schedule_actor_tick(socket)}
-      end
+            {:ok, schedule_actor_tick(socket)}
+        end
       end
     else
       {:error, reason} -> {:error, reason, socket}
@@ -985,7 +1201,9 @@ defmodule LushView.ActorRuntime do
       )
 
   def set_action_course(socket, actor_name, definition, now_ms)
-      when is_atom(actor_name) and is_map(definition) and is_number(now_ms) do
+      when (is_atom(actor_name) or is_binary(actor_name)) and is_map(definition) and
+             is_number(now_ms) do
+    actor_name = LushView.Actor.actor_id!(actor_name)
     actor_state = get_in(runtime(socket), [@actors_key, actor_name])
 
     case actor_state do
@@ -1071,7 +1289,8 @@ defmodule LushView.ActorRuntime do
   def reconcile(socket, actor_name, report, now_ms \\ System.monotonic_time(:millisecond))
 
   def reconcile(socket, actor_name, report, now_ms)
-      when is_atom(actor_name) and is_map(report) and is_number(now_ms) do
+      when (is_atom(actor_name) or is_binary(actor_name)) and is_map(report) and is_number(now_ms) do
+    actor_name = LushView.Actor.actor_id!(actor_name)
     runtime = runtime(socket)
     actor_state = get_in(runtime, [@actors_key, actor_name])
 
@@ -1122,6 +1341,7 @@ defmodule LushView.ActorRuntime do
         end
 
       socket = update_actor_state(socket, actor_name, actor_state)
+
       socket =
         if client_authoritative?(actor_state.reconciliation) do
           update_actor_assign(socket, %{actor_name => actor_state}, now_ms)
@@ -1700,13 +1920,15 @@ defmodule LushView.ActorRuntime do
     update_runtime(socket, %{@actors_key => actors})
   end
 
-  defp declared_actor(runtime, actor_name) when is_binary(actor_name) do
-    runtime
-    |> Map.get(@actors_key, %{})
-    |> Enum.find_value(fn {name, _state} -> if Atom.to_string(name) == actor_name, do: name end)
+  defp declared_actor(runtime, actor_name, generation) when is_binary(actor_name) do
+    case Map.get(Map.get(runtime, @actors_key, %{}), actor_name) do
+      %{generation: ^generation} -> actor_name
+      %{generation: 1} when is_nil(generation) -> actor_name
+      _ -> nil
+    end
   end
 
-  defp declared_actor(_runtime, _actor_name), do: nil
+  defp declared_actor(_runtime, _actor_name, _generation), do: nil
 
   defp normalize_client_report(params, actor_state) do
     with {:ok, values} <- normalize_named_values(param(params, :values), actor_state.attributes),
@@ -1770,7 +1992,9 @@ defmodule LushView.ActorRuntime do
             else
               input_value =
                 case kind do
-                  :vector -> param(input, :fractions)
+                  :vector ->
+                    param(input, :fractions)
+
                   :attribute ->
                     cond do
                       (Map.has_key?(input, "delta") or Map.has_key?(input, :delta)) and
@@ -1780,9 +2004,12 @@ defmodule LushView.ActorRuntime do
                       Map.has_key?(input, "delta") or Map.has_key?(input, :delta) ->
                         {:delta, param(input, :delta)}
 
-                      true -> param(input, :change_rate)
+                      true ->
+                        param(input, :change_rate)
                     end
-                  _ -> nil
+
+                  _ ->
+                    nil
                 end
 
               case do_apply_control_input(
@@ -1848,26 +2075,40 @@ defmodule LushView.ActorRuntime do
     Map.get(params, Atom.to_string(key), Map.get(params, key, default))
   end
 
-  defp project_actor_samples(socket, assign_name, current_assign, actors, now_ms) do
+  defp project_actor_samples(
+         socket,
+         assign_name,
+         current_assign,
+         actors,
+         now_ms,
+         silent? \\ false
+       ) do
     controls = Map.get(runtime(socket), :controls, %{})
 
     next_assign =
       Enum.reduce(actors, current_assign, fn {actor_name, actor_state}, assign ->
-        actor = Map.get(assign, actor_name, %{})
+        assign_key =
+          Map.get(Map.get(runtime(socket), :actor_assign_keys, %{}), actor_name, actor_name)
+
+        actor = Map.get(assign, assign_key, %{})
         values = Map.new(actor_state.attributes, fn {name, state} -> {name, state.value} end)
         sample = actor_sample(actor_state, now_ms, runtime(socket))
 
         metadata =
           actor
           |> Map.get(:__lush__, %{})
+          |> Map.put(:name, actor_name)
+          |> Map.put(:generation, actor_state.generation)
           |> Map.put(:controls, actor_controls(controls, actor_name))
           |> Map.put(:sample, Map.put(sample, :course, public_course(actor_state)))
 
         actor = actor |> Map.merge(values) |> Map.put(:__lush__, metadata)
-        Map.put(assign, actor_name, actor)
+        Map.put(assign, assign_key, actor)
       end)
 
-    assign(socket, assign_name, next_assign)
+    if silent?,
+      do: put_assign_silently(socket, assign_name, next_assign),
+      else: assign(socket, assign_name, next_assign)
   end
 
   defp publish_actor_snapshots(socket, actor_states, sampled_at) do
@@ -1909,6 +2150,7 @@ defmodule LushView.ActorRuntime do
 
   defp actor_sample(actor_state, sampled_at, runtime) do
     %{
+      generation: actor_state.generation,
       values: Map.new(actor_state.attributes, fn {name, state} -> {name, state.value} end),
       change_rates:
         Map.new(actor_state.attributes, fn {name, state} -> {name, state.change_rate} end),
@@ -1926,7 +2168,8 @@ defmodule LushView.ActorRuntime do
     controls = actor_controls(Map.get(runtime, :controls, %{}), actor_name)
 
     %{
-      actor: Atom.to_string(actor_name),
+      actor: actor_name,
+      generation: actor_state.generation,
       actor_tick_interval_ms:
         Map.get(runtime, :actor_tick_interval_ms, @default_tick_interval_ms),
       sampled_at_ms: sampled_at,
@@ -1987,7 +2230,7 @@ defmodule LushView.ActorRuntime do
     Map.new(controls, fn {control_name, control} ->
       inputs =
         Enum.map(control.inputs, fn {actor, kind, name} ->
-          %{actor: Atom.to_string(actor), kind: Atom.to_string(kind), name: Atom.to_string(name)}
+          %{actor: to_string(actor), kind: Atom.to_string(kind), name: Atom.to_string(name)}
         end)
 
       serialized = %{
@@ -2017,6 +2260,11 @@ defmodule LushView.ActorRuntime do
           _type ->
             serialized
         end
+
+      serialized =
+        if Map.get(control, :revision, 0) > 0,
+          do: Map.put(serialized, :revision, control.revision),
+          else: serialized
 
       {Atom.to_string(control_name), serialized}
     end)
@@ -2054,7 +2302,7 @@ defmodule LushView.ActorRuntime do
         |> ActionCourse.course_to_json_map()
         |> Map.drop(["origin", "started_at"])
 
-      %{actor: Atom.to_string(actor), definition: definition}
+      %{actor: to_string(actor), definition: definition}
     end)
   end
 

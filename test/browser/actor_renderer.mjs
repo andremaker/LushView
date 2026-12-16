@@ -213,7 +213,7 @@ function bindingRoot(elements) {
     subtree: true,
     childList: true,
     attributes: true,
-    attributeFilter: ["data-lush-actor", "data-lush-bindings", "data-lush-compositions"],
+    attributeFilter: ["data-lush-actor", "data-lush-generation", "data-lush-bindings", "data-lush-compositions"],
   })
   elements.push(inserted)
   observerCallback([{type: "childList", addedNodes: [inserted]}])
