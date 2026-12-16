@@ -1,14 +1,18 @@
+import {fixtureSerial, stampComposition} from "./support/actor_protocol.js"
 import assert from "node:assert/strict"
 import {mock} from "node:test"
-import {createLushActorHook} from "../../priv/static/assets/js/lush_actor_hook.js"
+import {createLushActorHook} from "./support/actor_protocol.js"
 
 function element(id, attributes = {}, parentElement = null) {
   return {
     id,
     parentElement,
-    attrs: new Map(Object.entries(attributes)),
+    attrs: new Map(Object.entries({...attributes,
+      ...(attributes["data-lush-actor"] ? {"data-lush-serial": fixtureSerial} : {}),
+      ...(attributes["data-lush-compositions"] ? {"data-lush-compositions": stampComposition(attributes["data-lush-compositions"])} : {}),
+    })),
     getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null },
-    setAttribute(name, value) { this.attrs.set(name, String(value)) },
+    setAttribute(name, value) { this.attrs.set(name, name === "data-lush-compositions" ? stampComposition(value) : String(value)) },
     removeAttribute(name) { this.attrs.delete(name) },
     getBoundingClientRect() { return this.rect ?? {left: 0, top: 0, width: 200, height: 100} },
     closest(selector) {
@@ -361,7 +365,7 @@ function captureTimeouts() {
     root.click(click)
     assert.equal(click.defaultPrevented, true)
     assert.deepEqual(pushed.find(event => event.name === "lush:control_trigger"), {
-      name: "lush:control_trigger", payload: {control: "cycle", input_index: 1},
+      name: "lush:control_trigger", payload: {control: "cycle", input_index: 1, serial: fixtureSerial},
     }, "the click requests only the server-configured course")
     assert.equal(windowRef.LushView.actors.get("pilot", {within: root}).state.courseId, "cycle-run-1",
       "lush-click installs the configured course immediately in the browser actor")
@@ -374,8 +378,8 @@ function captureTimeouts() {
     assert.equal(windowRef.LushView.controls.trigger("cycle", {within: root}), true,
       "the scoped JavaScript trigger uses the same local and server path as lush-click")
     assert.deepEqual(pushed.filter(event => event.name === "lush:control_trigger").map(event => event.payload), [
-      {control: "cycle", input_index: 1},
-      {control: "cycle", input_index: 2},
+      {control: "cycle", input_index: 1, serial: fixtureSerial},
+      {control: "cycle", input_index: 2, serial: fixtureSerial},
     ], "configured courses cycle in declaration order without client position or timing claims")
 
     eventHandlers.get("lush:actor_snapshot")({
@@ -459,6 +463,7 @@ function captureTimeouts() {
     assert.deepEqual(pushed.find(event => event.name === "lush:control_trigger").payload, {
       control: "motion",
       input_index: 1,
+      serial: fixtureSerial,
       preceding_course: {
         id: "cycle-run",
         progress: {cycle: 0, step_index: 0, remaining_ms: 800},
@@ -530,7 +535,7 @@ function captureTimeouts() {
     assert.deepEqual(windowRef.LushView.actors.get("pilot", {within: root}).state.values, {x: 15, y: 28})
     timers.runNext(50)
     assert.deepEqual(pushed.find(event => event.name === "lush:control_pointer"), {
-      name: "lush:control_pointer", payload: {control: "aim", input_index: 2, point: [15, 28]},
+      name: "lush:control_pointer", payload: {control: "aim", input_index: 2, point: [15, 28], serial: fixtureSerial},
     }, "the tick sends only the latest target using the configured actor interval")
 
     assert.equal(windowRef.LushView.controls.pointer("aim", {point: [120, 60]}, {within: root}), true,
@@ -539,7 +544,7 @@ function captureTimeouts() {
       "programmatic pointer input is buffered too")
     timers.runNext(50)
     assert.deepEqual(pushed.filter(event => event.name === "lush:control_pointer").at(-1).payload, {
-      control: "aim", input_index: 3, point: [120, 60],
+      control: "aim", input_index: 3, point: [120, 60], serial: fixtureSerial,
     })
     eventHandlers.get("lush:actor_snapshot")({
       actor: "pilot", sampled_at_ms: now, values: {x: 120, y: 60}, change_rates: {x: 0, y: 0},
@@ -617,7 +622,7 @@ function captureTimeouts() {
       "each pointer delta is applied locally before the actor tick")
     timers.runNext(100)
     assert.deepEqual(pushed.find(event => event.name === "lush:control_pointer"), {
-      name: "lush:control_pointer", payload: {control: "drag", input_index: 2, delta: [25, 30]},
+      name: "lush:control_pointer", payload: {control: "drag", input_index: 2, delta: [25, 30], serial: fixtureSerial},
     }, "the tick sends one accumulated displacement preserving the full movement")
 
     root.pointer("pointerleave", {target: scene, pointerId: 1, composedPath() { return [scene, root] }})
@@ -643,6 +648,7 @@ function captureTimeouts() {
 {
   const bound = element("bound-circle", {
     "data-lush-actor": "pilot",
+    "data-lush-serial": fixtureSerial,
     "data-lush-bindings": JSON.stringify({x: "cx", y: "cy"}),
     cx: "0",
     cy: "0",
@@ -728,6 +734,7 @@ function captureTimeouts() {
       reconciliation: "server_authoritative",
     })
     bound.setAttribute("data-lush-actor", "other")
+    bound.setAttribute("data-lush-serial", "0:aaaaaaaaaaaaaaaaaaaaaaaa:2")
     bound.setAttribute("data-lush-bindings", JSON.stringify({x: "cy"}))
     bound.setAttribute("cy", "100")
     lifecycle.updated.call(hook)
@@ -917,6 +924,7 @@ console.log("Lush actor hook, actor snapshots, and cleanup checks passed")
   root.setAttribute("data-lush-control", "steering drive")
   const target = root.querySelectorAll("[data-lush-actor]")[0]
   target.setAttribute("data-lush-actor", "car")
+  target.setAttribute("data-lush-serial", fixtureSerial)
   target.setAttribute("data-lush-bindings", JSON.stringify({x: "x", y: "y"}))
   target.setAttribute("x", "0")
   target.setAttribute("y", "0")

@@ -1,7 +1,7 @@
 defmodule LushView.ActorComponentBindingTest.Components do
   use Phoenix.Component
 
-  attr :x, :integer, required: true
+  attr(:x, :integer, required: true)
 
   def circle(assigns) do
     binding_attrs = LushView.actor_bindings(assigns, %{x: "cx"})
@@ -26,6 +26,7 @@ defmodule LushView.ActorComponentBindingTest do
     attrs = LushView.actor_bindings(actor, %{x: "cx", opacity: "opacity"})
 
     assert attrs["data-lush-actor"] == "circle"
+
     assert JSON.decode!(attrs["data-lush-bindings"]) == %{
              "x" => "cx",
              "opacity" => "opacity"
@@ -44,8 +45,11 @@ defmodule LushView.ActorComponentBindingTest do
   end
 
   test "composed bindings describe literals, actor attributes, and LiveView values" do
+    actor = actor_assign()
+    serial = actor.__lush__.serial
+
     attrs =
-      LushView.composed_bindings(actor_assign(), %{
+      LushView.composed_bindings(actor, %{
         position: [{:actor, :x}, " ", {:value, 1.65}, " ", {:actor, :circle, :x}]
       })
 
@@ -53,13 +57,33 @@ defmodule LushView.ActorComponentBindingTest do
 
     assert JSON.decode!(attrs["data-lush-compositions"]) == %{
              "position" => [
-               %{"actor" => "circle", "attribute" => "x"},
+               %{"actor" => "circle", "attribute" => "x", "serial" => serial},
                " ",
                %{"value" => 1.65},
                " ",
-               %{"actor" => "circle", "attribute" => "x"}
+               %{"actor" => "circle", "attribute" => "x", "serial" => serial}
              ]
            }
+  end
+
+  test "compositions accept another actor's assigns without exposing its serial" do
+    actor = actor_assign()
+    other = actor_assign(:camera)
+
+    attrs =
+      LushView.composed_bindings(actor, %{
+        position: [{:actor, :x}, " ", {:actor, other, :opacity}]
+      })
+
+    assert JSON.decode!(attrs["data-lush-compositions"])["position"] == [
+             %{"actor" => "circle", "attribute" => "x", "serial" => actor.__lush__.serial},
+             " ",
+             %{"actor" => "camera", "attribute" => "opacity", "serial" => other.__lush__.serial}
+           ]
+
+    assert_raise ArgumentError, ~r/unknown actor binding attribute/, fn ->
+      LushView.composed_bindings(actor, %{position: [{:actor, other, :missing}]})
+    end
   end
 
   test "composed bindings require an actor dependency and unique normalized targets" do
@@ -119,21 +143,24 @@ defmodule LushView.ActorComponentBindingTest do
     end
   end
 
-  defp actor_assign do
+  defp actor_assign, do: actor_assign(:circle)
+
+  defp actor_assign(name) do
     socket = %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}}}
 
     socket =
       LushView.lush(socket,
         actors: [
-          circle: [
-            attributes: %{
-              x: %{value: 7},
-              opacity: %{value: 0.5}
-            }
-          ]
+          {name,
+           [
+             attributes: %{
+               x: %{value: 7},
+               opacity: %{value: 0.5}
+             }
+           ]}
         ]
       )
 
-    socket.assigns.lush.circle
+    Map.fetch!(socket.assigns.lush, name)
   end
 end

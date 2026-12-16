@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import {createActorAdapter, createActorRuntime} from "../../priv/static/assets/js/lush_actor_runtime.js"
+import {createActorRuntime} from "../../priv/static/assets/js/lush_actor_runtime.js"
+import {createActorAdapter, fixtureSerial} from "./support/actor_protocol.js"
 
 const correction = {mode: "smooth", time_constant_ms: 100}
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8,
@@ -106,7 +107,8 @@ const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8
   const {createActorRenderer} = await import("../../priv/static/assets/js/lush_actor_renderer.js")
   const adapter = createActorAdapter()
   const attributes = new Map([
-    ["data-lush-actor", "remote"], ["data-lush-bindings", JSON.stringify({x: "data-x"})], ["data-x", "0"],
+    ["data-lush-actor", "remote"], ["data-lush-serial", fixtureSerial],
+    ["data-lush-bindings", JSON.stringify({x: "data-x"})], ["data-x", "0"],
   ])
   const element = {
     isConnected: true,
@@ -117,7 +119,7 @@ const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8
   let frame = null
   globalThis.requestAnimationFrame = callback => { frame = callback; return 1 }
   globalThis.cancelAnimationFrame = () => { frame = null }
-  const renderer = createActorRenderer({root, getActorState: adapter.getState})
+  const renderer = createActorRenderer({root, getActorState: adapter.getState, getActorSerial: adapter.getSerial})
   const snapshot = {actor: "remote", sampled_at_ms: 0, values: {x: 0}, correction}
   adapter.receiveSnapshot(snapshot, {clientNowMs: 0})
   adapter.receiveSnapshot({...snapshot, sampled_at_ms: 100, values: {x: 10}}, {clientNowMs: 100})

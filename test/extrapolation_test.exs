@@ -18,7 +18,10 @@ defmodule LushView.ExtrapolationTest do
       )
 
     assert socket.assigns.lush.remote.__lush__.config.extrapolation == %{max_ms: 100}
-    assert [["lush:actor_snapshot", snapshot]] = Phoenix.LiveView.Utils.get_push_events(socket)
+
+    assert [["lush:actor_runtime_initialized", _], ["lush:actor_snapshot", snapshot]] =
+             Phoenix.LiveView.Utils.get_push_events(socket)
+
     assert snapshot.extrapolation == %{max_ms: 100}
     assert snapshot.correction.mode == :smooth
   end

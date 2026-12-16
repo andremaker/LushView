@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
+import {createActorAdapter} from "./support/actor_protocol.js"
 import {readFileSync} from "node:fs"
-import {advanceAttributes, createActorAdapter, createActorRuntime} from "../../priv/static/assets/js/lush_actor_runtime.js"
+import {advanceAttributes, createActorRuntime} from "../../priv/static/assets/js/lush_actor_runtime.js"
 
 {
   const adapter = createActorAdapter()

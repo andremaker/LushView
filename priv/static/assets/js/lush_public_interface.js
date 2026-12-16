@@ -171,6 +171,14 @@ export function publishActorState(windowRef, root, actorName, readState, details
   })
 }
 
+export function removeActorState(windowRef, root, name) {
+  const registry = interfaces.get(windowRef)
+  const actors = registry?.views.get(root)
+  if (!actors?.delete(name)) return false
+  registry.emit("actor:remove", {root, name})
+  return true
+}
+
 export function removeActorView(windowRef, root) {
   const registry = interfaces.get(windowRef)
   const actors = registry?.views.get(root)

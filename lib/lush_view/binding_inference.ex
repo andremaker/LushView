@@ -12,6 +12,15 @@ defmodule LushView.BindingInference do
       when is_atom(root) and is_atom(context) and is_atom(actor) and is_atom(attribute),
       do: {:actor_path, root, actor, attribute, expr}
 
+  # Access.get keeps a dynamic actor ID as a string throughout the template.
+  def describe({{:., _, [{{:., _, [Access, :get]}, _, [{:@, _, [{root, _, context}]}, actor]}, attribute]}, _, []} = expr)
+      when is_atom(root) and is_atom(context) and is_atom(attribute),
+      do: {:actor_path, root, actor, attribute, expr}
+
+  def describe({{:., _, [Access, :get]}, _, [{:@, _, [{root, _, context}]}, actor]} = expr)
+      when is_atom(root) and is_atom(context),
+      do: {:actor_object, root, actor, expr}
+
   def describe({{:., _, [{:@, _, [{assign, _, context}]}, attribute]}, _, []} = expr)
       when is_atom(assign) and is_atom(context) and is_atom(attribute),
       do: {:component_actor_path, assign, attribute, expr}
@@ -93,7 +102,7 @@ defmodule LushView.BindingInference do
       :error ->
         case Map.get(assigns, :__lush__) do
           %{name: actor, config: %{attributes: attributes}} when is_map(attributes) ->
-            if Map.has_key?(attributes, name), do: [{:actor, actor, name}], else: [{:value, value}]
+            if Map.has_key?(attributes, name), do: [actor_part(actor, name, Map.get(assigns, :__lush__))], else: [{:value, value}]
           _ -> [{:value, value}]
         end
     end
@@ -106,7 +115,7 @@ defmodule LushView.BindingInference do
     else _ -> nil end
     case metadata do
       %{name: actor_name, config: %{attributes: attributes}} when is_map(attributes) ->
-        if Map.has_key?(attributes, attribute), do: [{:actor, actor_name, attribute}], else: [{:value, value}]
+        if Map.has_key?(attributes, attribute), do: [actor_part(actor_name, attribute, metadata)], else: [{:value, value}]
       _ -> [{:value, value}]
     end
   end
@@ -117,8 +126,8 @@ defmodule LushView.BindingInference do
 
       _ ->
         case Map.get(assigns, assign) do
-          %{__lush__: %{name: actor, config: %{attributes: attributes}}} when is_map(attributes) ->
-            if Map.has_key?(attributes, attribute), do: [{:actor, actor, attribute}], else: [{:value, value}]
+          %{__lush__: %{name: actor, config: %{attributes: attributes}} = metadata} when is_map(attributes) ->
+            if Map.has_key?(attributes, attribute), do: [actor_part(actor, attribute, metadata)], else: [{:value, value}]
           _ -> [{:value, value}]
         end
     end
@@ -150,9 +159,9 @@ defmodule LushView.BindingInference do
 
   def clean_spread(_assigns, values), do: values
 
-  defp expand_spread(_assigns, {:actor_object, actor, attributes, _values}) do
+  defp expand_spread(_assigns, {:actor_object, actor, attributes, values}) do
     Enum.map(attributes, fn {attribute, _definition} ->
-      {Atom.to_string(attribute), [{:actor, actor, attribute}]}
+      {Atom.to_string(attribute), [actor_part(actor, attribute, Map.get(values, :__lush__))]}
     end)
   end
   defp expand_spread(_assigns, _other), do: []
@@ -167,8 +176,14 @@ defmodule LushView.BindingInference do
     end
   end
 
-  defp actor_bound?(parts), do: Enum.any?(parts, &match?({:actor, _, _}, &1))
-  defp encode_part({:actor, actor, attribute}), do: %{"actor" => Atom.to_string(actor), "attribute" => Atom.to_string(attribute)}
+  defp actor_part(actor, attribute, %{serial: serial}) when is_binary(serial),
+    do: {:actor, to_string(actor), attribute, serial}
+  defp actor_part(actor, attribute, _metadata), do: {:actor, to_string(actor), attribute}
+
+  defp actor_bound?(parts), do: Enum.any?(parts, &(match?({:actor, _, _}, &1) or match?({:actor, _, _, _}, &1)))
+  defp encode_part({:actor, actor, attribute}), do: %{"actor" => to_string(actor), "attribute" => Atom.to_string(attribute)}
+  defp encode_part({:actor, actor, attribute, serial}),
+    do: %{"actor" => to_string(actor), "attribute" => Atom.to_string(attribute), "serial" => serial}
   defp encode_part({:literal, value}), do: value
   defp encode_part({:value, value}), do: %{"value" => to_string(value)}
 end

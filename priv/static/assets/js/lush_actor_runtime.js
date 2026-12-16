@@ -709,11 +709,90 @@ export function createActorRuntime({
   }
 }
 
+function validSession(session) {
+  return typeof session === "string" && /^[0-9a-f]{24}$/.test(session)
+}
+
+function parseActorSerial(serial) {
+  if (typeof serial !== "string") return null
+  const match = /^([01]):([0-9a-f]{24}):([1-9][0-9]{0,15})$/.exec(serial)
+  if (!match) return null
+  const counter = Number(match[3])
+  return Number.isSafeInteger(counter) ? {origin: Number(match[1]), session: match[2], counter} : null
+}
+
+function newActorSession() {
+  if (!globalThis.crypto?.getRandomValues) throw new Error("LushView actor creation requires Web Crypto")
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(12))
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("")
+}
+
 /** Attach named actor runtimes to pushed LiveView samples without a DOM dependency. */
 export function createActorAdapter({onState, thresholdForActor} = {}) {
   const actors = new Map()
+  // Only live control references and two origin counters are retained.
+  const controlDependents = new Map()
+  let serverSession = null
+  let clientSession = null
+  let serverCounter = 0
+  let clientCounter = 0
   if (thresholdForActor !== undefined && typeof thresholdForActor !== "function") {
     throw new TypeError("thresholdForActor must be a function")
+  }
+
+  function controlActors(control) {
+    return new Set([
+      ...control.inputs.map(input => input.actor),
+      ...(Array.isArray(control.courses) ? control.courses.map(course => course?.actor) : []),
+    ].filter(actor => typeof actor === "string" && actor.length > 0))
+  }
+
+  function indexControl(owner, name, control) {
+    for (const actor of controlActors(control)) {
+      let owners = controlDependents.get(actor)
+      if (!owners) controlDependents.set(actor, owners = new Map())
+      let names = owners.get(owner)
+      if (!names) owners.set(owner, names = new Set())
+      names.add(name)
+    }
+  }
+
+  function unindexControl(owner, name, control) {
+    for (const actor of controlActors(control)) {
+      const owners = controlDependents.get(actor)
+      const names = owners?.get(owner)
+      if (!names) continue
+      names.delete(name)
+      if (!names.size) owners.delete(owner)
+      if (!owners.size) controlDependents.delete(actor)
+    }
+  }
+
+  function replaceControls(actor, entry, controls) {
+    const next = updatedControlRecord(entry.controls, controls, actor, entry.serial)
+    for (const [name, control] of Object.entries(entry.controls)) unindexControl(actor, name, control)
+    entry.controls = next
+    for (const [name, control] of Object.entries(next)) indexControl(actor, name, control)
+  }
+
+  function reset(session = null) {
+    if (session !== null && !validSession(session)) throw new TypeError("invalid actor session")
+    actors.clear()
+    controlDependents.clear()
+    serverSession = session
+    clientSession = null
+    serverCounter = 0
+    clientCounter = 0
+  }
+
+  function allocateClientSerial() {
+    if (!clientSession) clientSession = newActorSession()
+    if (clientCounter >= Number.MAX_SAFE_INTEGER) throw new RangeError("actor serial counter exhausted")
+    return `1:${clientSession}:${++clientCounter}`
+  }
+
+  function warnConflict(actor) {
+    console.warn(`LushView rejected creation of actor ${JSON.stringify(actor)} because that ID is already in use`)
   }
 
   function attachActor(actor, config) {
@@ -723,6 +802,12 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     if (!config || typeof config !== "object" || Array.isArray(config)) {
       throw new TypeError("actor config must be a map")
     }
+    if (actors.has(actor)) {
+      warnConflict(actor)
+      return null
+    }
+    const serial = config.serial ?? allocateClientSerial()
+    if (!parseActorSerial(serial)) throw new TypeError("invalid actor serial")
     const reconciliation = config.reconciliation ?? null
     const correction = normalizeCorrection(config.correction)
     const extrapolation = normalizeExtrapolation(config.extrapolation)
@@ -737,6 +822,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     })
     const entry = {
       runtime,
+      serial,
       reconciliation,
       correction,
       extrapolation,
@@ -748,14 +834,103 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       changeRateBases: config.change_rate_bases ?? config.changeRateBases ?? {},
       boundaries: boundaryRecord(config.boundaries ?? {}),
       vectors: vectorRecord(config.vectors ?? {}, finiteRecord(config.values ?? config.initialValues, "actor config values")),
-      controls: controlRecord(config.controls ?? {}, actor),
+      controls: controlRecord(config.controls ?? {}, actor, serial),
       contributions: new Map(),
       courseId: null,
       courseOrigin: null,
       lastClientInputAtMs: null,
     }
     actors.set(actor, entry)
+    for (const [name, control] of Object.entries(entry.controls)) indexControl(actor, name, control)
     return runtime
+  }
+
+  // Lifecycle operations only change logical state. Rendering remains owned by the caller.
+  function createActor(actor, config, {nowMs = performance.now()} = {}) {
+    if (typeof actor !== "string" || !actor.length || actor === "__lush__") {
+      throw new TypeError("actor ID must be a nonempty string other than __lush__")
+    }
+    if (actors.has(actor)) {
+      warnConflict(actor)
+      return {accepted: false, reason: "actor_exists"}
+    }
+    if (!config || typeof config !== "object" || Array.isArray(config) ||
+        (config.attributes !== undefined && (!config.attributes || typeof config.attributes !== "object" || Array.isArray(config.attributes)))) {
+      throw new TypeError("actor config must be a map with an attributes map")
+    }
+    const attributes = Object.entries(config.attributes ?? {})
+    const values = Object.fromEntries(attributes.map(([name, attr]) => [name, attr.value]))
+    const rates = Object.fromEntries(attributes.map(([name, attr]) => [name, attr.change_rate ?? 0]))
+    const bases = Object.fromEntries(attributes.filter(([, attr]) => attr.change_rate_base != null)
+      .map(([name, attr]) => [name, attr.change_rate_base]))
+    const bounds = Object.fromEntries(attributes.filter(([, attr]) => attr.boundaries != null)
+      .map(([name, attr]) => [name, attr.boundaries]))
+    const vectors = Object.fromEntries(Object.entries(config.vectors ?? {}).map(([name, members]) => [name, [...members]]))
+    const serial = allocateClientSerial()
+    const runtime = attachActor(actor, {values, changeRates: rates, changeRateBases: bases,
+      boundaries: bounds, vectors, sampledAtMs: nowMs, reconciliation: config.reconciliation, serial})
+    try {
+      if (config.initial_course) {
+        const state = runtime.startCourse(config.initial_course, {nowMs, baseRates: bases, boundaries: bounds})
+        const entry = actors.get(actor)
+        entry.courseId = config.initial_course.id
+        entry.courseOrigin = state.courseOrigin
+      }
+    } catch (error) {
+      removeActor(actor, serial)
+      throw error
+    }
+    const state = runtime.sample(nowMs)
+    if (typeof onState === "function") onState(actor, state, {accepted: true, created: true})
+    return {accepted: true, state, serial}
+  }
+
+  function removeActor(actor, serial = actors.get(actor)?.serial) {
+    if (typeof actor !== "string" || !actor.length || !parseActorSerial(serial)) return false
+    const entry = actors.get(actor)
+    if (!entry || serial !== entry.serial) return false
+    for (const [name, control] of Object.entries(entry.controls)) unindexControl(actor, name, control)
+    actors.delete(actor)
+
+    // Visit only controls that actually reference this actor. A shared control retains
+    // its other inputs, courses and contributions.
+    const dependents = controlDependents.get(actor)
+    if (dependents) {
+      for (const [owner, names] of [...dependents]) {
+        const other = actors.get(owner)
+        if (!other) continue
+        for (const name of [...names]) {
+          const control = other.controls[name]
+          unindexControl(owner, name, control)
+          const inputs = control.inputs.filter(input => input.actor !== actor)
+          const courses = Array.isArray(control.courses)
+            ? control.courses.filter(course => course?.actor !== actor)
+            : control.courses
+          const next = {...control, inputs, ...(courses === undefined ? {} : {courses}),
+            revision: (control.revision ?? 0) + 1}
+          other.controls[name] = next
+          indexControl(owner, name, next)
+        }
+      }
+    }
+    return true
+  }
+
+  function updateActorControls({actor, serial, controls, control_inputs} = {}) {
+    const entry = actors.get(actor)
+    if (!entry || entry.serial !== serial) return false
+    if (controls !== undefined) replaceControls(actor, entry, controls)
+    if (control_inputs !== undefined) entry.contributions = contributionRecord(control_inputs, entry)
+    return true
+  }
+
+  function acceptsSerial(actor, serial, created = false) {
+    if (typeof actor !== "string" || !actor.length) return false
+    const parsed = parseActorSerial(serial)
+    if (!parsed) return false
+    if (!created) return actors.get(actor)?.serial === serial
+    // Server creation events are ordered within the initialized server session.
+    return parsed.origin === 0 && parsed.session === serverSession && parsed.counter > serverCounter
   }
 
   function receiveSnapshot(snapshot, {
@@ -773,7 +948,17 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       throw new TypeError("actor snapshot must include a nonempty actor name")
     }
     if (!Number.isFinite(clientNowMs)) throw new TypeError("clientNowMs must be a finite number")
-    const entry = actors.get(actor)
+    const serial = snapshot.serial
+    let entry = actors.get(actor)
+    if (!acceptsSerial(actor, serial, snapshot.created === true)) return {accepted: false, state: null}
+    if (snapshot.created === true) {
+      // Consume even a conflicting creation so a replay cannot introduce it later.
+      serverCounter = parseActorSerial(serial).counter
+      if (entry) {
+        warnConflict(actor)
+        return {accepted: false, reason: "actor_exists", state: null}
+      }
+    }
     const reconciliation = snapshot.reconciliation ?? entry?.reconciliation ?? null
     const staleClientAuthoritativeCourse = clientAuthoritativePolicy(reconciliation) &&
       entry?.lastClientInputAtMs !== null && entry?.lastClientInputAtMs !== undefined &&
@@ -800,7 +985,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     const refreshFurthestCourse = sameCourseId && originChanged &&
       furthestProgressPolicy(snapshot.reconciliation ?? entry.reconciliation)
     if (sameCourseId && !refreshFurthestCourse && entry.correction.mode !== "smooth") {
-      if (snapshot.controls !== undefined) entry.controls = controlRecord(snapshot.controls, actor)
+      if (snapshot.controls !== undefined) replaceControls(actor, entry, snapshot.controls)
       if (snapshot.control_inputs !== undefined) {
         entry.contributions = contributionRecord(snapshot.control_inputs, entry)
       }
@@ -859,6 +1044,8 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
         reconciliation,
         correction: snapshot.correction,
         extrapolation: snapshot.extrapolation,
+        serial,
+        controls: snapshot.controls ?? {},
       })
       activeEntry = actors.get(actor)
       initial = true
@@ -890,7 +1077,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       activeEntry.courseId = snapshot.course?.id ?? null
       activeEntry.courseOrigin = snapshot.course?.origin ?? null
       activeEntry.attributes = Object.keys(snapshot.values)
-      if (snapshot.controls !== undefined) activeEntry.controls = controlRecord(snapshot.controls, actor)
+      if (snapshot.controls !== undefined) replaceControls(actor, activeEntry, snapshot.controls)
       if (snapshot.vectors !== undefined) {
         activeEntry.vectors = vectorRecord(snapshot.vectors, finiteRecord(snapshot.values, "actor snapshot values"))
       }
@@ -992,7 +1179,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
   function applyControlInput(actor, control, input, nowMs = performance.now()) {
     const entry = actors.get(actor)
     const configured = entry?.controls?.[control]
-    if (!entry || !configured || configured.enabled === false || !validInputBinding(configured, actor, input)) {
+    if (!entry || !configured || configured.enabled === false || !validInputBinding(configured, actor, input, entry.serial)) {
       return {accepted: false, state: entry?.runtime.sample(nowMs) ?? null}
     }
 
@@ -1073,6 +1260,18 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
 
   return {
     attachActor,
+    reset,
+    getControlDependents: actor => [...(controlDependents.get(actor) ?? [])]
+      .map(([owner, names]) => ({actor: owner, names: [...names]})),
+    getControl: (actor, name) => {
+      const controls = actors.get(actor)?.controls
+      return controls && Object.hasOwn(controls, name) ? controls[name] : null
+    },
+    createActor,
+    removeActor,
+    updateActorControls,
+    acceptsSerial,
+    getSerial: actor => actors.get(actor)?.serial ?? null,
     receiveSnapshot,
     getState,
     getCourseCheckpoint,
@@ -1090,7 +1289,15 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
   }
 }
 
-function controlRecord(value, ownerActor) {
+function updatedControlRecord(previous, value, actor, serial) {
+  const next = controlRecord(value, actor, serial)
+  for (const [name, control] of Object.entries(previous)) {
+    if (next[name] && (control.revision ?? 0) > (next[name].revision ?? 0)) next[name] = control
+  }
+  return next
+}
+
+function controlRecord(value, ownerActor, ownerSerial = null) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError("controls must be a map")
   }
@@ -1108,7 +1315,8 @@ function controlRecord(value, ownerActor) {
           typeof binding.name !== "string") {
         throw new TypeError(`controls.${name}.inputs must contain actor/kind/name bindings`)
       }
-      return {actor: binding.actor, kind: binding.kind, name: binding.name}
+      return {actor: binding.actor, kind: binding.kind, name: binding.name,
+        serial: binding.serial ?? (binding.actor === ownerActor ? ownerSerial : null)}
     })
     controls.push([name, {
       type: control.type,
@@ -1118,6 +1326,7 @@ function controlRecord(value, ownerActor) {
       ...(Object.hasOwn(control, "button_set") ? {button_set: control.button_set} : {}),
       ...(Object.hasOwn(control, "courses") ? {courses: control.courses} : {}),
       ...(Object.hasOwn(control, "input_index") ? {input_index: control.input_index} : {}),
+      ...(Object.hasOwn(control, "revision") ? {revision: control.revision} : {}),
       ...(Object.hasOwn(control, "course_id_prefix") ? {course_id_prefix: control.course_id_prefix} : {}),
       ...(Object.hasOwn(control, "mode") ? {mode: control.mode} : {}),
       ownerActor,
@@ -1154,10 +1363,10 @@ function contributionRecord(value, entry) {
   return contributions
 }
 
-function validInputBinding(control, actor, input) {
+function validInputBinding(control, actor, input, serial) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return false
   return control.inputs.some(binding =>
-    binding.actor === actor && binding.kind === input.kind && binding.name === input.name)
+    binding.actor === actor && binding.serial === serial && binding.kind === input.kind && binding.name === input.name)
 }
 
 function finiteScalar(value, label) {

@@ -13,8 +13,8 @@ defmodule LushView do
     LushView.Template.compile(source, meta, __CALLER__)
   end
 
-
   alias LushView.Actor
+  alias LushView.ActorSerial
   alias LushView.ActorRuntime
 
   @doc "Validates and publishes actor values in a configurable LiveView assign."
@@ -39,6 +39,11 @@ defmodule LushView do
     end
 
     config = Actor.validate!(options)
+    # Keep atom keys for existing statically declared HEEx assigns.
+    assign_keys =
+      Map.new(Keyword.fetch!(options, :actors), fn {key, _} -> {Actor.actor_id!(key), key} end)
+
+    config = Map.put(config, :assign_keys, assign_keys)
     current = Map.get(socket.assigns, assign_name, %{})
 
     unless is_map(current),
@@ -46,7 +51,8 @@ defmodule LushView do
 
     additions =
       Map.new(config.actors, fn {actor_name, actor_config} ->
-        existing_actor = Map.get(current, actor_name, %{})
+        assign_key = Map.fetch!(assign_keys, actor_name)
+        existing_actor = Map.get(current, assign_key, %{})
 
         unless is_map(existing_actor),
           do: raise(ArgumentError, "#{inspect(assign_name)}.#{actor_name} must be a map")
@@ -82,7 +88,7 @@ defmodule LushView do
         actor_values =
           Map.put(actor_values, :__lush__, Map.merge(previous_metadata, metadata))
 
-        {actor_name, actor_values}
+        {assign_key, actor_values}
       end)
 
     socket = assign(socket, assign_name, Map.merge(current, additions))
@@ -91,6 +97,22 @@ defmodule LushView do
 
   def lush(_socket, _options, _opts),
     do: raise(ArgumentError, "lush expects a LiveView socket and keyword configuration")
+
+  @doc """
+  Creates one actor without marking the LiveView assign as changed.
+
+  The actor is available under the string ID in the configured assign. Existing
+  actors and controls are preserved. Returns `{:ok, socket}` or
+  `{:error, reason, socket}`.
+  """
+  def create_actor(socket, actor_id, options),
+    do: ActorRuntime.create_actor(socket, actor_id, options)
+
+  @doc """
+  Destroys one actor and releases its control bindings and action course.
+  HTML remains under the control of LiveView.
+  """
+  def destroy_actor(socket, actor_id), do: ActorRuntime.destroy_actor(socket, actor_id)
 
   @doc "Replaces an actor's action course, starting from its current logical values."
   def set_action_course(socket, actor_name, definition),
@@ -114,9 +136,7 @@ defmodule LushView do
   def actor_bindings(assigns, mapping) when is_map(assigns) do
     metadata = Map.get(assigns, :__lush__)
 
-    unless is_map(metadata) and is_atom(Map.get(metadata, :name)) and
-             not is_nil(Map.get(metadata, :name)) and
-             is_map(Map.get(metadata, :config)) do
+    unless actor_metadata?(metadata) do
       raise ArgumentError,
             "actor_bindings expects component assigns spread from LushView.lush/2"
     end
@@ -164,9 +184,10 @@ defmodule LushView do
     end
 
     %{
-      "data-lush-actor" => Atom.to_string(metadata.name),
+      "data-lush-actor" => to_string(metadata.name),
       "data-lush-bindings" => JSON.encode!(bindings)
     }
+    |> put_serial(Map.get(metadata, :serial))
   end
 
   def actor_bindings(_assigns, _mapping),
@@ -176,19 +197,19 @@ defmodule LushView do
   Builds metadata for complete DOM attributes composed from literals, actor
   attributes, and values rendered by LiveView.
 
-  Parts are strings, `{:actor, attribute}`, `{:actor, actor_name, attribute}`,
-  or `{:value, value}`. The actor name in the two-element form is the actor
-  supplied by `assigns`.
+  Parts are strings, `{:actor, attribute}`, `{:actor, actor_assigns, attribute}`,
+  `{:actor, actor_name, attribute}`, `{:actor, actor_name, attribute, serial}`,
+  or `{:value, value}`. The two-element form refers to `assigns`. Pass another
+  actor's assigns to bind it without accessing its internal metadata.
   """
   def composed_bindings(assigns, compositions) when is_map(assigns) and is_map(compositions) do
     metadata = Map.get(assigns, :__lush__)
 
-    unless is_map(metadata) and is_atom(Map.get(metadata, :name)) and
-             is_map(Map.get(metadata, :config)) do
+    unless actor_metadata?(metadata) do
       raise ArgumentError, "composed_bindings expects component assigns from LushView.lush/2"
     end
 
-    base_actor = Atom.to_string(metadata.name)
+    base_actor = to_string(metadata.name)
     attributes = Map.get(metadata.config, :attributes, %{})
 
     if map_size(compositions) == 0 do
@@ -203,10 +224,19 @@ defmodule LushView do
           raise ArgumentError, "composition for #{target} must be a nonempty list"
         end
 
-        normalized_parts = Enum.map(parts, &normalize_composition_part!(&1, base_actor, attributes))
+        normalized_parts =
+          Enum.map(parts, fn part ->
+            normalized = normalize_composition_part!(part, base_actor, attributes)
+
+            if is_map(normalized) and normalized["actor"] == base_actor and
+                 not Map.has_key?(normalized, "serial"),
+               do: Map.put(normalized, "serial", metadata.serial),
+               else: normalized
+          end)
 
         unless Enum.any?(normalized_parts, &(is_map(&1) and Map.has_key?(&1, "actor"))) do
-          raise ArgumentError, "composition for #{target} must reference at least one actor attribute"
+          raise ArgumentError,
+                "composition for #{target} must reference at least one actor attribute"
         end
 
         {target, normalized_parts}
@@ -224,10 +254,22 @@ defmodule LushView do
       "data-lush-actor" => base_actor,
       "data-lush-compositions" => JSON.encode!(normalized)
     }
+    |> put_serial(Map.get(metadata, :serial))
   end
 
   def composed_bindings(_assigns, _compositions),
     do: raise(ArgumentError, "composed_bindings expects component assigns and a composition map")
+
+  defp actor_metadata?(%{name: name, config: config})
+       when (is_binary(name) or (is_atom(name) and not is_nil(name))) and is_map(config),
+       do: true
+
+  defp actor_metadata?(_), do: false
+
+  defp put_serial(attrs, serial) when is_binary(serial),
+    do: Map.put(attrs, "data-lush-serial", serial)
+
+  defp put_serial(attrs, _serial), do: attrs
 
   defp normalize_composition_part!(part, _base_actor, _attributes) when is_binary(part),
     do: part
@@ -237,12 +279,39 @@ defmodule LushView do
     %{"actor" => base_actor, "attribute" => Atom.to_string(attribute)}
   end
 
-  defp normalize_composition_part!({:actor, actor, attribute}, _base_actor, _attributes)
-       when is_atom(actor) and not is_nil(actor) and (is_atom(attribute) or is_binary(attribute)) do
+  defp normalize_composition_part!(
+         {:actor, %{__lush__: metadata}, attribute},
+         _base_actor,
+         _attributes
+       ) do
+    unless actor_metadata?(metadata) and ActorSerial.valid?(Map.get(metadata, :serial)) do
+      raise ArgumentError, "actor composition expects current LushView actor assigns"
+    end
+
+    attribute = normalize_actor_attribute!(attribute, Map.fetch!(metadata.config, :attributes))
+
     %{
-      "actor" => Atom.to_string(actor),
+      "actor" => to_string(metadata.name),
+      "attribute" => Atom.to_string(attribute),
+      "serial" => metadata.serial
+    }
+  end
+
+  defp normalize_composition_part!({:actor, actor, attribute}, _base_actor, _attributes)
+       when (is_atom(actor) or is_binary(actor)) and not is_nil(actor) and
+              (is_atom(attribute) or is_binary(attribute)) do
+    %{
+      "actor" => to_string(actor),
       "attribute" => if(is_atom(attribute), do: Atom.to_string(attribute), else: attribute)
     }
+  end
+
+  defp normalize_composition_part!({:actor, actor, attribute, serial}, base_actor, attributes)
+       when is_binary(serial) do
+    unless ActorSerial.valid?(serial), do: raise(ArgumentError, "invalid actor serial")
+
+    normalize_composition_part!({:actor, actor, attribute}, base_actor, attributes)
+    |> Map.put("serial", serial)
   end
 
   defp normalize_composition_part!({:value, value}, _base_actor, _attributes)

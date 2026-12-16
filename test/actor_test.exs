@@ -106,22 +106,22 @@ defmodule LushView.ActorTest do
         ]
       )
 
-    assert config.actors.circle.attributes.x == %{
+    assert config.actors["circle"].attributes.x == %{
              value: 100,
              change_rate_base: 180,
              boundaries: {40, 360}
            }
 
-    assert config.actors.circle.attributes.y.boundaries == {40, 260}
-    assert config.actors.circle.attributes.opacity.boundaries == {0.0, 1.0}
-    assert config.actors.circle.vectors == %{direction: {:x, :y}}
-    assert config.actors.circle.reconciliation == :client_responsive
+    assert config.actors["circle"].attributes.y.boundaries == {40, 260}
+    assert config.actors["circle"].attributes.opacity.boundaries == {0.0, 1.0}
+    assert config.actors["circle"].vectors == %{direction: {:x, :y}}
+    assert config.actors["circle"].reconciliation == :client_responsive
 
-    assert config.actors.circle.initial_course.id == "patrol"
-    assert length(config.actors.circle.initial_course.steps) == 2
+    assert config.actors["circle"].initial_course.id == "patrol"
+    assert length(config.actors["circle"].initial_course.steps) == 2
 
-    assert config.actors.circle.application_option == :keep
-    assert config.controls.direction_keys.inputs == [{:circle, :vector, :direction}]
+    assert config.actors["circle"].application_option == :keep
+    assert config.controls.direction_keys.inputs == [{"circle", :vector, :direction}]
     assert config.controls.direction_keys.enabled == false
     assert config.controls.direction_keys.resume_held_keys
     assert config.controls.direction_keys.button_set == :arrows
@@ -346,10 +346,10 @@ defmodule LushView.ActorTest do
 
     assert Enum.map(config.controls.launch.courses, fn {actor, course} ->
              {actor, course.id}
-           end) == [{:circle, "first"}, {:circle, "second"}]
+           end) == [{"circle", "first"}, {"circle", "second"}]
 
     assert config.controls.pointer.mode == :target
-    assert config.controls.pointer.inputs == [{:circle, :vector, :position}]
+    assert config.controls.pointer.inputs == [{"circle", :vector, :position}]
   end
 
   test "trigger and mousemove controls reject malformed courses, modes, and vectors" do
@@ -428,8 +428,8 @@ defmodule LushView.ActorTest do
       )
 
     assert config.controls.move.inputs == [
-             {:circle, :attribute, :direction},
-             {:circle, :vector, :direction}
+             {"circle", :attribute, :direction},
+             {"circle", :vector, :direction}
            ]
   end
 
@@ -493,13 +493,14 @@ defmodule LushView.ActorTest do
                  end
   end
 
-  test "rejects reserved names, nonatom names, duplicates and unknown control bindings" do
+  test "rejects reserved and invalid IDs, duplicates and unknown control bindings" do
     assert_raise ArgumentError, "actor name: name is reserved: :__lush__", fn ->
       Actor.validate!(actors: [__lush__: [attributes: %{}]])
     end
 
-    assert_raise ArgumentError, "actor name: must be an atom", fn ->
-      Actor.validate!(actors: [{"circle", [attributes: %{x: %{value: 1}}]}])
+    assert Actor.validate!(actors: [{"circle", [attributes: %{x: %{value: 1}}]}]).actors["circle"]
+    assert_raise ArgumentError, "actor ID must be a nonempty string other than __lush__", fn ->
+      Actor.validate!(actors: [{123, [attributes: %{x: %{value: 1}}]}])
     end
 
     assert_raise ArgumentError, "actors: contains duplicate actor name :circle", fn ->
@@ -507,7 +508,7 @@ defmodule LushView.ActorTest do
     end
 
     assert_raise ArgumentError,
-                 "controls.direction_keys.inputs: references unknown vector :direction on actor :circle",
+                 "controls.direction_keys.inputs: references unknown vector :direction on actor \"circle\"",
                  fn ->
                    Actor.validate!(
                      actors: [circle: [attributes: %{x: %{value: 0}}]],
@@ -612,6 +613,6 @@ defmodule LushView.ActorTest do
                  }
                ]
              ]
-           ).actors.circle.initial_course.repeat
+           ).actors["circle"].initial_course.repeat
   end
 end

@@ -5,6 +5,7 @@ import {
   publishActorState,
   registerControlHandlers,
   removeActorView,
+  removeActorState,
 } from "./lush_public_interface.js"
 
 if (globalThis.window) installLushPublicInterface(globalThis.window)
@@ -72,6 +73,7 @@ export function createLushActorHook({
       const actorRenderer = createActorRenderer({
         root,
         getActorState: (actor, nowMs) => actorAdapter.getState(actor, nowMs),
+        getActorSerial: actor => actorAdapter.getSerial?.(actor) ?? null,
         beforeUpdate,
         onUpdate,
         onBindingUpdate,
@@ -86,14 +88,23 @@ export function createLushActorHook({
         root.insertAdjacentElement("afterend", controller)
       }
 
+      let runtimeEpoch = 0
+      let activeServerSession = null
+      let runtimeInitialized = false
+      let runtimeActivity = false
       const pushEvent = (event, payload, onReply) => {
+        if (event !== "lush:clock_ping") runtimeActivity = true
+        const epoch = runtimeEpoch
+        const guardedReply = onReply && ((...args) => {
+          if (epoch === runtimeEpoch) onReply(...args)
+        })
         if (controller) {
           const view = hook.__view()
           const pending = view.pushHookEvent(controller, null, event, payload || {})
-          if (onReply) pending.then(({reply, ref}) => onReply(reply, ref), () => {})
+          if (guardedReply) pending.then(({reply, ref}) => guardedReply(reply, ref), () => {})
           return pending.then(({reply}) => reply)
         }
-        return originalPushEvent.call(hook, event, payload, onReply)
+        return originalPushEvent.call(hook, event, payload, guardedReply)
       }
       rootCleanups.get(root)?.()
       let destroyed = false
@@ -102,7 +113,10 @@ export function createLushActorHook({
       let clockSyncTimer = null
       let estimatedOneWayMs = 0
       let estimatedServerMinusClientMs = null
+      let actorInitializedRef = null
       let actorSnapshotRef = null
+      let actorRemovedRef = null
+      let actorControlsRef = null
       let actorTickIntervalMs = 100
       let pointerFlushTimer = null
       const lastActorReports = new Map()
@@ -111,9 +125,11 @@ export function createLushActorHook({
       const heldKeys = new Map()
       const heldMouseButtons = new Set()
       const activeLogicalInputs = new Map()
+      const logicalInputKeysByActor = new Map()
       const blockedHeldKeys = new Map()
       const controlAvailability = new Map()
       const keyboardBindings = new Map()
+      const keyboardStateByActor = new Map()
       const pointerBaselines = new Map()
       const pendingPointerControls = new Map()
       const pendingPhysicalActorReports = new Set()
@@ -121,13 +137,109 @@ export function createLushActorHook({
       const pointerServerIndices = new Map()
       let unregisterControlHandlers = null
       const keyboardControlNames = (root.getAttribute?.("data-lush-control") || "").trim().split(/\s+/).filter(Boolean)
+      const keyboardControlNameSet = new Set(keyboardControlNames)
       const keyboardControlName = keyboardControlNames.length > 0
       const keyboardTarget = globalThis.document?.addEventListener ? globalThis.document : root
 
+      function belongsToView(event) {
+        if (event?.view_id == null) return true
+        const viewId = hook.__view?.()?.id ?? root.closest?.("[data-phx-session], [data-phx-main]")?.id ?? root.id
+        return event.view_id === viewId
+      }
+
+      function rememberLogicalInputKey(actor, key) {
+        let keys = logicalInputKeysByActor.get(actor)
+        if (!keys) logicalInputKeysByActor.set(actor, keys = new Set())
+        keys.add(key)
+      }
+
+      function forgetKeyboardState(actor, name) {
+        const key = JSON.stringify([actor, name])
+        controlAvailability.delete(key)
+        keyboardBindings.delete(key)
+        blockedHeldKeys.delete(key)
+        const names = keyboardStateByActor.get(actor)
+        names?.delete(name)
+        if (names?.size === 0) keyboardStateByActor.delete(actor)
+      }
+
+      function receiveRuntimeInitialized(event) {
+        if (destroyed || !belongsToView(event)) return
+        if (typeof event?.session !== "string" || !/^[0-9a-f]{24}$/.test(event.session) ||
+            activeServerSession === event.session) return
+        activeServerSession = event.session
+        const actors = actorAdapter.listActors()
+        const firstInitialization = !runtimeInitialized && !runtimeActivity && actors.length === 0
+        runtimeInitialized = true
+        if (!firstInitialization) runtimeEpoch++
+        for (const actor of actors) {
+          if (publicWindow) removeActorState(publicWindow, root, actor)
+          if (!actorAdapter.reset) actorAdapter.removeActor?.(actor)
+        }
+        if (actorAdapter.reset) actorAdapter.reset(event.session)
+        lastActorReports.clear()
+        lastReportedLogicalInputs.clear()
+        pendingLogicalInputReports.clear()
+        activeLogicalInputs.clear()
+        logicalInputKeysByActor.clear()
+        blockedHeldKeys.clear()
+        controlAvailability.clear()
+        keyboardBindings.clear()
+        keyboardStateByActor.clear()
+        controlInputIndices.clear()
+        pointerServerIndices.clear()
+        pointerBaselines.clear()
+        pendingPointerControls.clear()
+        pendingPhysicalActorReports.clear()
+        if (!firstInitialization) {
+          estimatedServerMinusClientMs = null
+          estimatedOneWayMs = 0
+          syncClock()
+        }
+      }
+
+      function receiveActorRemoved({actor, serial, view_id}) {
+        if (destroyed || !belongsToView({view_id})) return
+        runtimeActivity = true
+        const dependents = actorAdapter.getControlDependents?.(actor) ?? []
+        if (!actorAdapter.removeActor?.(actor, serial)) return
+        lastActorReports.delete(actor)
+        pendingPhysicalActorReports.delete(actor)
+        for (const key of logicalInputKeysByActor.get(actor) ?? []) {
+          activeLogicalInputs.delete(key)
+          lastReportedLogicalInputs.delete(key)
+          pendingLogicalInputReports.delete(key)
+        }
+        logicalInputKeysByActor.delete(actor)
+        for (const name of [...(keyboardStateByActor.get(actor) ?? [])]) forgetKeyboardState(actor, name)
+        if (publicWindow) removeActorState(publicWindow, root, actor)
+        for (const owner of dependents) {
+          if (owner.actor !== actor) updateKeyboardAvailability(owner.actor, owner.names)
+        }
+      }
+
+      function receiveActorControls(update) {
+        if (destroyed || !belongsToView(update)) return
+        runtimeActivity = true
+        if (!actorAdapter.updateActorControls?.(update)) return
+        if (publicWindow) publishActorState(publicWindow, root, update.actor,
+          now => actorAdapter.getState(update.actor, now), {
+            controls: {definitions: update.controls, inputs: update.control_inputs},
+          })
+        updateKeyboardAvailability(update.actor)
+      }
+
       function receiveActorSnapshot(snapshot) {
-        if (destroyed) return
+        if (destroyed || !belongsToView(snapshot)) return
+        runtimeActivity = true
+        if (actorAdapter.acceptsSerial?.(snapshot.actor, snapshot.serial, snapshot.created === true) === false) return
+        // Reject a conflicting creation before changing hook state or control indices.
+        if (snapshot.created === true && actorAdapter.getSerial?.(snapshot.actor)) {
+          actorAdapter.receiveSnapshot(snapshot, {clientNowMs: performance.now()})
+          return
+        }
         const snapshotControls = Object.entries(snapshot.controls || {})
-        const staleControlSnapshot = snapshotControls.some(([name, control]) =>
+        const staleControlSnapshot = snapshot.created !== true && snapshotControls.some(([name, control]) =>
           Number.isInteger(control?.input_index) &&
           control.input_index < (controlInputIndices.get(name) ?? 0))
 
@@ -139,7 +251,7 @@ export function createLushActorHook({
 
         if (staleControlSnapshot) {
           actorRenderer.render(snapshot.actor, performance.now())
-          updateKeyboardAvailability()
+          updateKeyboardAvailability(snapshot.actor)
           return
         }
 
@@ -185,7 +297,7 @@ export function createLushActorHook({
               },
             })
           actorRenderer.render(snapshot.actor, clientNowMs)
-          updateKeyboardAvailability()
+          updateKeyboardAvailability(snapshot.actor)
           return
         }
 
@@ -216,7 +328,7 @@ export function createLushActorHook({
             })
         }
         if (result.accepted) actorRenderer.render(snapshot.actor, performance.now())
-        updateKeyboardAvailability()
+        updateKeyboardAvailability(snapshot.actor)
       }
 
       function reportActorSample(actor, logicalInputReport = null) {
@@ -229,6 +341,7 @@ export function createLushActorHook({
 
         const payload = {
           actor,
+          serial: actorAdapter.getSerial?.(actor),
           sampled_at_ms: now,
           values: state.values,
           change_rates: state.changeRates,
@@ -247,6 +360,7 @@ export function createLushActorHook({
           pushEvent("lush:actor_sample", payload)
           lastActorReports.set(actor, now)
           if (logicalInputReport) {
+            rememberLogicalInputKey(actor, logicalInputReport.key)
             lastReportedLogicalInputs.set(logicalInputReport.key, copyLogicalInput(logicalInputReport.logicalInput))
             pendingLogicalInputReports.delete(logicalInputReport.key)
           }
@@ -279,10 +393,11 @@ export function createLushActorHook({
         }
         if (type === "logicalInput") {
           const reportKey = commandLogicalInput &&
-            `${actor}:${control}:${commandLogicalInput.kind}:${commandLogicalInput.name}`
+            JSON.stringify([actor, control, commandLogicalInput.kind, commandLogicalInput.name])
           const changedFrameInput = phase === "frame" && reportFrameChanges && reportKey &&
             !sameLogicalInput(lastReportedLogicalInputs.get(reportKey), logicalInput)
           const accepted = applyLogicalInput(actor, control, logicalInput, {report, render, nowMs})
+          if (accepted && reportKey) rememberLogicalInputKey(actor, reportKey)
           const isOneShotDelta = commandLogicalInput?.kind === "attribute" &&
             Object.hasOwn(commandLogicalInput, "delta")
           if (accepted && report && reportKey) {
@@ -299,7 +414,7 @@ export function createLushActorHook({
             }
           }
           if (accepted && commandLogicalInput && !isOneShotDelta) {
-            activeLogicalInputs.set(`${actor}:${control}:${commandLogicalInput.kind}:${commandLogicalInput.name}`, {
+            activeLogicalInputs.set(reportKey, {
               actor, control, logicalInput: commandLogicalInput, reportFrameChanges,
             })
           }
@@ -399,6 +514,7 @@ export function createLushActorHook({
         if (!report) return true
         const payload = {
           actor,
+          serial: actorAdapter.getSerial?.(actor),
           sampled_at_ms: now,
           values: reportState.values,
           change_rates: reportState.changeRates,
@@ -421,14 +537,22 @@ export function createLushActorHook({
         }
       }
 
-      function controlEntries() {
+      function controlEntries(onlyActor = null, onlyNames = null) {
         if (!keyboardControlName) return []
+        if (onlyActor) {
+          const controls = !onlyNames || !actorAdapter.getControl ? actorAdapter.getControls(onlyActor) : null
+          const entries = onlyNames
+            ? onlyNames.filter(name => keyboardControlNameSet.has(name)).map(name => ({
+                actor: onlyActor, name, control: actorAdapter.getControl
+                  ? actorAdapter.getControl(onlyActor, name) : controls?.[name],
+              }))
+            : Object.entries(controls ?? {}).filter(([name]) => keyboardControlNameSet.has(name))
+              .map(([name, control]) => ({actor: onlyActor, name, control}))
+          return entries.filter(({control}) => control?.type === "keyboard")
+        }
         const entries = []
         for (const actor of actorAdapter.listActors()) {
-          for (const name of keyboardControlNames) {
-            const control = actorAdapter.getControls(actor)?.[name]
-            if (control?.type === "keyboard") entries.push({actor, control, name})
-          }
+          entries.push(...controlEntries(actor))
         }
         return entries
       }
@@ -523,10 +647,9 @@ export function createLushActorHook({
         return fraction * base
       }
 
-      function updateLogicalInputsFromHeldState({resume = false, waitForFreshPress = false, onlyActor = null} = {}) {
-        for (const {actor, control, name} of controlEntries()) {
-          if (onlyActor && actor !== onlyActor) continue
-          const availabilityKey = `${actor}:${name}`
+      function updateLogicalInputsFromHeldState({resume = false, waitForFreshPress = false, onlyActor = null, onlyName = null} = {}) {
+        for (const {actor, control, name} of controlEntries(onlyActor, onlyName ? [onlyName] : null)) {
+          const availabilityKey = JSON.stringify([actor, name])
           if (control.enabled === false) continue
           let blocked = blockedHeldKeys.get(availabilityKey) || new Set()
           if (waitForFreshPress) {
@@ -579,10 +702,19 @@ export function createLushActorHook({
         return false
       }
 
-      function updateKeyboardAvailability() {
+      function updateKeyboardAvailability(onlyActor = null, onlyNames = null) {
         if (!keyboardControlName) return
-        for (const {actor, control, name} of controlEntries()) {
-          const key = `${actor}:${name}`
+        const entries = controlEntries(onlyActor, onlyNames)
+        const seen = new Set(entries.map(({name}) => name))
+        if (onlyActor) {
+          const existing = onlyNames ?? [...(keyboardStateByActor.get(onlyActor) ?? [])]
+          for (const name of existing) if (!seen.has(name)) forgetKeyboardState(onlyActor, name)
+        }
+        for (const {actor, control, name} of entries) {
+          let names = keyboardStateByActor.get(actor)
+          if (!names) keyboardStateByActor.set(actor, names = new Set())
+          names.add(name)
+          const key = JSON.stringify([actor, name])
           const enabled = control.enabled !== false
           const wasEnabled = controlAvailability.get(key)
           const bindings = JSON.stringify(physicalInputBindings(control))
@@ -594,9 +726,10 @@ export function createLushActorHook({
               resume: control.resume_held_keys !== false,
               waitForFreshPress: control.resume_held_keys === false,
               onlyActor: actor,
+              onlyName: name,
             })
           } else if (enabled && previousBindings !== undefined && previousBindings !== bindings) {
-            updateLogicalInputsFromHeldState({onlyActor: actor})
+            updateLogicalInputsFromHeldState({onlyActor: actor, onlyName: name})
           }
         }
       }
@@ -703,9 +836,11 @@ export function createLushActorHook({
         }
       }
 
-      function pushControlEvent(eventName, payload, name, index) {
+      function pushControlEvent(eventName, payload, name, index, actor) {
         try {
-          pushEvent(eventName, payload, reply => reconcileControlReply(name, index, reply))
+          pushEvent(eventName, payload, reply => {
+            if (actorAdapter.getSerial?.(actor) === payload.serial) reconcileControlReply(name, index, reply)
+          })
           return true
         } catch (_error) {
           return false
@@ -725,11 +860,14 @@ export function createLushActorHook({
         const pending = [...pendingPointerControls.entries()]
         pendingPointerControls.clear()
         for (const [name, event] of pending) {
+          if (actorAdapter.getSerial?.(event.actor) !== event.serial) continue
           pushControlEvent("lush:control_pointer", {
             control: name,
             input_index: event.index,
+            serial: event.serial,
+            ...(event.revision ? {revision: event.revision} : {}),
             ...event.movement,
-          }, name, event.index)
+          }, name, event.index, event.actor)
         }
         const reportedActors = new Set()
         for (const inputReport of pendingLogicalInputReports.values()) {
@@ -742,9 +880,10 @@ export function createLushActorHook({
         schedulePointerFlush()
       }
 
-      function queuePointerControl(name, control, index, movement) {
+      function queuePointerControl(name, control, index, movement, serial, actor) {
         const previous = pendingPointerControls.get(name)
-        if (control.mode === "displacement" && previous?.mode === "displacement") {
+        if (control.mode === "displacement" && previous?.mode === "displacement" &&
+            previous.revision === control.revision && previous.serial === serial) {
           movement = {
             delta: [
               previous.movement.delta[0] + movement.delta[0],
@@ -752,7 +891,7 @@ export function createLushActorHook({
             ],
           }
         }
-        pendingPointerControls.set(name, {mode: control.mode, index, movement})
+        pendingPointerControls.set(name, {mode: control.mode, index, movement, revision: control.revision, serial, actor})
         schedulePointerFlush()
       }
 
@@ -770,6 +909,7 @@ export function createLushActorHook({
         const selectedCourse = courses[(inputIndex - 1) % courses.length]
         const actor = selectedCourse?.actor
         const definition = selectedCourse?.definition
+        if (!selectedCourse?.serial || actorAdapter.getSerial?.(actor) !== selectedCourse.serial) return false
         if (typeof actor !== "string" || !definition || typeof definition !== "object") return false
         const now = performance.now()
         const startedAt = estimatedServerMinusClientMs === null ? now : now + estimatedServerMinusClientMs
@@ -795,8 +935,10 @@ export function createLushActorHook({
         pushControlEvent("lush:control_trigger", {
           control: name,
           input_index: inputIndex,
+          serial: selectedCourse.serial,
+          ...(control.revision ? {revision: control.revision} : {}),
           ...(precedingCourse ? {preceding_course: precedingCourse} : {}),
-        }, name, inputIndex)
+        }, name, inputIndex, actor)
         return true
       }
 
@@ -865,8 +1007,11 @@ export function createLushActorHook({
         const index = nextControlIndex(name, control)
         const now = performance.now()
         let payloadValue
+        let serial, actor
         for (const input of control.inputs || []) {
-          if (input.kind !== "vector") continue
+          if (input.kind !== "vector" || !input.serial || actorAdapter.getSerial?.(input.actor) !== input.serial) continue
+          serial = input.serial
+          actor = input.actor
           if (control.mode === "target" && Array.isArray(movement.point) && movement.point.length === 2) {
             if (!targetCourse(input.actor, input, movement.point, control, index, now)) continue
             payloadValue = {point: movement.point}
@@ -885,7 +1030,7 @@ export function createLushActorHook({
           }
         }
         if (!payloadValue) return false
-        queuePointerControl(name, control, index, payloadValue)
+        queuePointerControl(name, control, index, payloadValue, serial, actor)
         return true
       }
 
@@ -971,6 +1116,7 @@ export function createLushActorHook({
       function cleanup() {
         if (destroyed) return
         destroyed = true
+        runtimeEpoch++
         clockSyncGeneration++
         clearTimeout(clockSyncTimer)
         clearTimeout(pointerFlushTimer)
@@ -980,8 +1126,10 @@ export function createLushActorHook({
         pendingLogicalInputReports.clear()
         activeLogicalInputs.clear()
         lastReportedLogicalInputs.clear()
-        if (actorSnapshotRef) hook.removeHandleEvent?.(actorSnapshotRef)
-        actorSnapshotRef = null
+        for (const ref of [actorInitializedRef, actorSnapshotRef, actorRemovedRef, actorControlsRef]) {
+          if (ref) hook.removeHandleEvent?.(ref)
+        }
+        actorInitializedRef = actorSnapshotRef = actorRemovedRef = actorControlsRef = null
         actorRenderer.destroy()
         if (publicWindow) removeActorView(publicWindow, root)
         controller?.remove()
@@ -1002,9 +1150,11 @@ export function createLushActorHook({
         heldKeys.clear()
         heldMouseButtons.clear()
         activeLogicalInputs.clear()
+        logicalInputKeysByActor.clear()
         blockedHeldKeys.clear()
         controlAvailability.clear()
         keyboardBindings.clear()
+        keyboardStateByActor.clear()
       }
 
       function onClick(event) {
@@ -1038,7 +1188,10 @@ export function createLushActorHook({
       root.addEventListener("pointerleave", resetPointerBaseline, true)
       root.addEventListener("pointercancel", resetPointerBaseline)
       syncClock()
+      actorInitializedRef = hook.handleEvent?.("lush:actor_runtime_initialized", receiveRuntimeInitialized) || null
       actorSnapshotRef = hook.handleEvent?.("lush:actor_snapshot", receiveActorSnapshot) || null
+      actorRemovedRef = hook.handleEvent?.("lush:actor_removed", receiveActorRemoved) || null
+      actorControlsRef = hook.handleEvent?.("lush:actor_controls", receiveActorControls) || null
       if (publicWindow) {
         unregisterControlHandlers = registerControlHandlers(publicWindow, root, {
           supports(method, name) {
