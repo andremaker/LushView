@@ -84,7 +84,7 @@ defmodule LushView.Reconciliation do
   end
 
   @doc "Return policy decisions without changing either state."
-  def evaluate(comparison, reconciliation, bases) do
+  def evaluate(comparison, reconciliation, bases, options \\ []) do
     config = if is_map(reconciliation), do: reconciliation, else: %{}
     policy = Map.get(config, :policy, Map.get(config, "policy", reconciliation))
 
@@ -112,9 +112,13 @@ defmodule LushView.Reconciliation do
               :furthest_progress,
               "client_responsive",
               "furthest_progress"
-            ], do: 500)
+            ],
+            do: 500
+          )
         )
       )
+
+    remote_rates = Keyword.get(options, :remote_rates)
 
     Map.new(comparison.vectors, fn {name, result} ->
       threshold =
@@ -137,10 +141,21 @@ defmodule LushView.Reconciliation do
 
       action =
         cond do
-          policy in [:client_authoritative, "client_authoritative"] -> :accept
-          policy in [:server_authoritative, "server_authoritative"] -> :preserve
-          result.divergence > threshold -> :correct
-          true -> :preserve
+          policy in [:client_authoritative, "client_authoritative"] ->
+            :accept
+
+          policy in [:server_authoritative, "server_authoritative"] ->
+            :preserve
+
+          policy in [:client_responsive, "client_responsive"] and is_map(remote_rates) and
+              Enum.all?(Map.keys(result.delta), &(Map.get(remote_rates, &1, 0) == 0)) ->
+            :settle
+
+          result.divergence > threshold ->
+            :correct
+
+          true ->
+            :preserve
         end
 
       {name, action}

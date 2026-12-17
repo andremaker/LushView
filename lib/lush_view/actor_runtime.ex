@@ -1410,7 +1410,8 @@ defmodule LushView.ActorRuntime do
             Reconciliation.evaluate(
               comparison,
               actor_state.reconciliation,
-              Map.new(attributes, fn {name, state} -> {name, state.change_rate_base || 0} end)
+              Map.new(attributes, fn {name, state} -> {name, state.change_rate_base || 0} end),
+              remote_rates: change_rates
             ),
           else: %{}
 
@@ -1455,7 +1456,7 @@ defmodule LushView.ActorRuntime do
           comparison != nil ->
             corrected =
               decisions
-              |> Enum.filter(fn {_, action} -> action == :correct end)
+              |> Enum.filter(fn {_, action} -> action in [:correct, :settle] end)
               |> Enum.flat_map(fn {name, _} -> Map.fetch!(vectors, name) end)
 
             targets = Map.take(projected.values, corrected)
@@ -1932,7 +1933,7 @@ defmodule LushView.ActorRuntime do
           |> :math.sqrt()
 
         if magnitude <= 0.000001 do
-          rates
+          Enum.reduce(members, rates, &Map.put(&2, &1, 0))
         else
           Enum.reduce(members, rates, fn name, rates ->
             delta = Map.fetch!(target_values, name) - Map.fetch!(current_values, name)
@@ -1957,6 +1958,7 @@ defmodule LushView.ActorRuntime do
 
     value =
       cond do
+        abs(target - value) <= 0.000001 -> target
         target > value and step >= target - value -> target
         target < value and step <= target - value -> target
         true -> value + step
@@ -2613,7 +2615,7 @@ defmodule LushView.ActorRuntime do
       Enum.any?(actor_state.targets, fn {name, target} ->
         state = Map.fetch!(actor_state.attributes, name)
         target_rate = Map.get(actor_state.target_change_rates, name, 0)
-        abs(target - state.value) > 0.000001 or target_rate != 0
+        target != state.value or target_rate != 0
       end)
 
     direct_motion_active? =

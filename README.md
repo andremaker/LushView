@@ -147,6 +147,10 @@ clock using the clock offset. The server uses the report's
 cannot establish a comparison time. Without a clock mapping or retained history,
 the comparison is unavailable and no threshold correction is made.
 
+For server-side `:client_responsive` actors, a valid stopped-vector report
+also sets an exact endpoint. The server pursues it at the configured rates
+even when the historical difference is within the movement threshold.
+
 The runtimes retain up to five seconds of logical checkpoints, also bounded by
 checkpoint count. Historical sampling uses the existing course simulator and
 never rewinds the live actor. A correction is applied at the current time using
