@@ -112,10 +112,9 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
     rate: 0,
   }), {clientNowMs: 200, serverMinusClientMs: 1_000})
 
-  assert.equal(ignored.ignoredCourseSnapshot, true,
-    "an unchanged course id ignores snapshot values, rates, and reconciliation metadata")
-  assert.deepEqual(ignored.serverSample.values, {x: 15},
-    "same-course samples still refresh telemetry with the latest server values")
+  assert.equal(ignored.accepted, false, "duplicate timestamps cannot correct an actor")
+  assert.deepEqual(ignored.serverSample.values, {x: 20},
+    "a duplicate does not replace the accepted sample")
   assert.equal(adapter.getState("course-actor", 200).values.x, 20)
   assert.equal(adapter.getState("course-actor", 200).courseId, "same-id",
     "observing a server sample does not replace the locally running course")
@@ -211,11 +210,11 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
 
 {
   const runtime = createActorRuntime({
-    values: {x: 80},
+    values: {x: 78},
     changeRates: {x: 10},
     boundaries: {x: [0, 200]},
     vectors: {motion: ["x"]},
-    sampledAtMs: 1_200,
+    sampledAtMs: 1_000,
   })
   const snapped = runtime.receive({
     sampled_at_ms: 1_000,
@@ -227,8 +226,8 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
     threshold: 1,
   })
   assert.equal(snapped.vectorActions.motion.action, "snap")
-  assert.equal(runtime.sample(1_200).values.x, 0,
-    "the rendered logical actor adopts the raw server position")
+  assert.equal(runtime.sample(1_200).values.x, 2,
+    "the logical actor adopts the projected server position")
 
   assert.equal(runtime.reportSample(1_250).values.x, 80.5,
     "reports use the pre-snap trajectory during the server-sample-age recovery window")
@@ -237,7 +236,7 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
     "input rate changes advance the pre-snap reporting trajectory")
   assert.equal(runtime.reportSample(1_399).values.x, 82.98,
     "the recovery trajectory remains active up to its client-side deadline")
-  assert.equal(runtime.reportSample(1_400).values.x, 3,
+  assert.equal(runtime.reportSample(1_400).values.x, 5,
     "the report switches to the snapped logical actor when the recovery interval expires")
 }
 
@@ -347,18 +346,18 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
 
 {
   const runtime = createActorRuntime({
-    values: {x: 80},
+    values: {x: 78},
     changeRates: {x: 10},
     boundaries: {x: [0, 200]},
     vectors: {motion: ["x"]},
-    sampledAtMs: 1_200,
+    sampledAtMs: 1_000,
   })
   const snapshot = {sampled_at_ms: 1_000, values: {x: 0}, change_rates: {x: 10}}
   const options = {clientNowMs: 1_200, serverMinusClientMs: 0, threshold: 0}
   runtime.receive(snapshot, options)
   runtime.receive(snapshot, {...options, clientNowMs: 1_300})
 
-  assert.equal(runtime.reportSample(1_400).values.x, 1,
+  assert.equal(runtime.reportSample(1_400).values.x, 4,
     "a duplicate timestamp cannot restart or extend an active recovery window")
 }
 
@@ -408,8 +407,8 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
     serverMinusClientMs: null,
     threshold: 1,
   })
-  assert.equal(runtime.reportSample(200).values.x, 0,
-    "an unsynchronized server timestamp cannot create a recovery interval across clock domains")
+  assert.equal(runtime.reportSample(200).values.x, 80,
+    "an unsynchronized server timestamp cannot cause a correction across clock domains")
 }
 
 {
@@ -421,17 +420,17 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
   })
   const replacement = linearCourse("replacement", 1_000, 0, {target: 100, milliseconds: 1_000})
   const corrected = adapter.receiveSnapshot(courseSnapshot({
-    sampledAt: 1_200,
+    sampledAt: 1_201,
     value: 15,
     course: replacement,
     rate: 0,
     reconciliation: {policy: "client_responsive", snap_window_ms: 1},
-  }), {clientNowMs: 200, serverMinusClientMs: 1_000, threshold: 1})
+  }), {clientNowMs: 201, serverMinusClientMs: 1_000, threshold: 1})
 
   assert.equal(corrected.vectorActions.motion.action, "snap",
     "a new id invokes reconciliation, but the id itself does not choose snap")
-  assert.equal(adapter.getState("course-actor", 200).values.x, 15)
-  assert.equal(adapter.getState("course-actor", 300).values.x, 25,
+  assert.equal(adapter.getState("course-actor", 201).values.x, 15)
+  assert.equal(adapter.getState("course-actor", 301).values.x, 25,
     "correction preserves the replacement course's resolved action factors and elapsed time")
 }
 
@@ -461,7 +460,7 @@ function linearCourse(id, startedAt, origin, factors = {add: 100, milliseconds: 
   assert.equal(clientPositionAtPause, 328.02)
 
   const stopSnapshot = courseSnapshot({
-    sampledAt: 1_000,
+    sampledAt: 1_175,
     value: 296.52,
     course: {
       id: "stop",

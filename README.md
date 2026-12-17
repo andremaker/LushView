@@ -139,6 +139,27 @@ current snapshot; later snapshots are still reconciled under the configured
 policy. A deferred snap is reported as `"deferred"` in `vectorActions`, and
 `afterClientCorrection` is not called for it.
 
+### Temporal reconciliation
+
+Lush compares logical values at the server sample time, mapped into the browser
+clock using the clock offset. The server uses the report's
+`position_server_timestamp_ms` to sample its own history. An age estimate alone
+cannot establish a comparison time. Without a clock mapping or retained history,
+the comparison is unavailable and no threshold correction is made.
+
+The runtimes retain up to five seconds of logical checkpoints, also bounded by
+checkpoint count. Historical sampling uses the existing course simulator and
+never rewinds the live actor. A correction is applied at the current time using
+the sample's rates or course progression. Rendering offsets do not participate
+in comparison. Client-authoritative reports are accepted independently of
+prediction disagreement, subject to report validation.
+
+The browser's receive result exposes the comparison separately from vector
+actions. An unavailable comparison yields `"uncompared"` vector actions.
+Duplicate samples and samples older than the last compared sample cannot
+trigger corrections. The latest received sample may be newer than the latest
+successfully compared sample.
+
 ### Correction mode
 
 An actor can smooth incoming server corrections independently of its

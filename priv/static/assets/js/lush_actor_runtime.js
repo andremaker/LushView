@@ -1,5 +1,27 @@
 import {advanceActionCourse, courseProgress, startActionCourse} from "./lush_action_course.js"
 
+/** Compare logical values already sampled at the same timestamp. */
+export function compareTemporal(local, remote, vectors) {
+  const attributes = Object.fromEntries(Object.entries(remote).map(([name, value]) => [name, value - local[name]]))
+  return {attributes, different: Object.values(attributes).some(value => value !== 0),
+    vectors: Object.fromEntries(Object.entries(vectors).map(([name, members]) => {
+    const delta = Object.fromEntries(members.map(member => [member, remote[member] - local[member]]))
+    return [name, {delta, divergence: Math.hypot(...Object.values(delta)),
+      different: Object.values(delta).some(value => value !== 0)}]
+  }))}
+}
+
+/** Evaluate a comparison without modifying logical or presented state. */
+export function evaluateTemporal(comparison, threshold, policy) {
+  return Object.fromEntries(Object.entries(comparison.vectors).map(([name, result]) => {
+    const limit = typeof threshold === "number" ? threshold : threshold?.[name] ?? 0
+    const action = policy === "client_authoritative" ? "preserve" :
+      policy === "server_authoritative" ? (result.different ? "correct" : "preserve") :
+      result.divergence > limit ? "correct" : "preserve"
+    return [name, action]
+  }))
+}
+
 /** Advance named scalar attributes without reading or writing a renderer. */
 export function advanceAttributes({values, changeRates = {}, boundaries = {}, elapsedMs = 0} = {}) {
   const attributeValues = finiteRecord(values, "values")
@@ -91,6 +113,41 @@ export function createActorRuntime({
   let snapRecovery = null
   let lastRecoverySnapSampleAtMs = null
   let serverCourseCheckpoint = null
+  let history = []
+  let lastComparedServerAtMs = null
+  const receivedSamples = new Set()
+
+  // Store immutable logical checkpoints, including the course cursor. Rendering
+  // offsets never enter this history.
+  function rememberLogical() {
+    const checkpoint = {at: localSampledAtMs, values: {...currentValues}, rates: {...currentRates},
+      cursor: actionCourseCursor, active: actionCourseActive, deadlines: {...extrapolationDeadlines}}
+    history = [checkpoint, ...history.filter(entry => entry.at !== checkpoint.at &&
+      entry.at >= checkpoint.at - 5000)].slice(0, 1024)
+  }
+
+  function logicalAt(at) {
+    if (at < localSampledAtMs - 5000 || at > localSampledAtMs) return null
+    const checkpoint = history.find(entry => entry.at <= at)
+    if (!checkpoint) return null
+    const elapsedMs = at - checkpoint.at
+    if (checkpoint.cursor && checkpoint.active) {
+      return advanceActionCourse(checkpoint.cursor, checkpoint.values, elapsedMs).values
+    }
+    const values = {...checkpoint.values}
+    for (const name of Object.keys(values)) {
+      const deadline = checkpoint.deadlines[name] ?? Infinity
+      const duration = Math.max(0, Math.min(at, deadline) - checkpoint.at)
+      const advanced = advanceAttributes({values: {[name]: values[name]},
+        changeRates: {[name]: checkpoint.rates[name]},
+        boundaries: Object.hasOwn(attributeBounds, name) ? {[name]: attributeBounds[name]} : {},
+        elapsedMs: duration})
+      values[name] = advanced.values[name]
+    }
+    return values
+  }
+
+  rememberLogical()
 
   function snapshot(presented = true) {
     const sampled = {
@@ -183,6 +240,7 @@ export function createActorRuntime({
     if (!Number.isFinite(nowMs)) throw new TypeError("sample time must be a finite number")
     if (nowMs < localSampledAtMs) return snapshot()
 
+    rememberLogical()
     const elapsedMs = nowMs - localSampledAtMs
     if (actionCourseCursor && actionCourseActive) {
       advanceCourseBy(elapsedMs)
@@ -219,6 +277,7 @@ export function createActorRuntime({
         .filter(([, offset]) => Math.abs(offset) > 1e-6))
     }
     advanceSnapRecovery(nowMs)
+    rememberLogical()
     return snapshot()
   }
 
@@ -440,6 +499,7 @@ export function createActorRuntime({
     serverMinusClientMs = null,
     threshold,
     reconcile = true,
+    policy,
     recoverFromSnap = true,
     forceCourseRefresh = false,
     courseStartedAtIsServerTime = true,
@@ -466,7 +526,8 @@ export function createActorRuntime({
     if (clientNowMs < localSampledAtMs) {
       throw new RangeError("clientNowMs cannot precede the current logical state")
     }
-    if (lastServerSampleAtMs !== null && serverSample.sampled_at_ms < lastServerSampleAtMs) {
+    if (receivedSamples.has(serverSample.sampled_at_ms) ||
+        (lastComparedServerAtMs !== null && serverSample.sampled_at_ms < lastComparedServerAtMs)) {
       return {
         accepted: false,
         state: snapshot(),
@@ -482,10 +543,6 @@ export function createActorRuntime({
     const incomingCourseId = course === undefined ? actionCourseId : courseIdentity(course)
     const courseChanged = course !== undefined &&
       (incomingCourseId !== actionCourseId || forceCourseRefresh)
-
-    if (course !== undefined && !courseChanged && incomingCourseId !== null && serverMinusClientMs !== null) {
-      catchUpCourse(courseElapsedAt(course, clientNowMs, serverMinusClientMs, serverSample.sampled_at_ms))
-    }
 
     const extrapolate = extrapolationConfig !== null &&
       (course === null || (course === undefined && actionCourseCursor === null))
@@ -504,30 +561,43 @@ export function createActorRuntime({
       ? Object.fromEntries(Object.keys(incomingValues).map(name => [name, 0]))
       : projectedServer.changeRates
     const smoothCorrection = correctionConfig.mode === "smooth"
-    let incomingTargets = smoothCorrection || extrapolate ? projectedServer.values : incomingValues
-    if (smoothCorrection && course && serverSampleAgeMs > 0 && courseStartedAtIsServerTime) {
+    let incomingTargets = smoothCorrection || extrapolate || policy !== undefined ? projectedServer.values : incomingValues
+    const comparisonAt = serverMinusClientMs === null ? null : serverSample.sampled_at_ms - serverMinusClientMs
+    const historicalValues = comparisonAt === null ? null : logicalAt(comparisonAt)
+    let comparisonVectors = reconciledVectors
+    if (policy === "server_authoritative") {
+      const covered = new Set(Object.values(reconciledVectors).flat())
+      const remaining = Object.keys(incomingValues).filter(name => !covered.has(name))
+      if (remaining.length) {
+        let name = "attributes"
+        while (Object.hasOwn(comparisonVectors, name)) name += "_"
+        comparisonVectors = {...comparisonVectors, [name]: remaining}
+      }
+    }
+    const comparison = historicalValues ? compareTemporal(historicalValues, incomingValues, comparisonVectors) : null
+    const decisions = comparison ? evaluateTemporal(comparison, threshold, policy) : {}
+    if (course && serverSampleAgeMs > 0 && courseStartedAtIsServerTime &&
+        (courseChanged || !reconcile || Object.values(decisions).includes("correct"))) {
       incomingTargets = projectCourseSample(course, incomingValues, serverSample.sampled_at_ms,
         serverSampleAgeMs, baseRates, boundaries)
     }
-
-    // Reconcile the position that was already being presented before installing
-    // a replacement course. Its server origin can be older than the client's
-    // logical position while still being inside the configured threshold.
+    if (course !== undefined && !courseChanged && incomingCourseId !== null && serverMinusClientMs !== null) {
+      catchUpCourse(courseElapsedAt(course, clientNowMs, serverMinusClientMs, serverSample.sampled_at_ms))
+    }
     const reconciliationState = courseChanged ? previouslySampled : snapshot(false)
     const vectorActionEntries = []
     const snappedAttributes = new Set()
     const thresholdSnappedAttributes = new Set()
     if (reconcile) {
-      for (const [vector, members] of Object.entries(reconciledVectors)) {
-        const divergence = Math.hypot(...members.map(attribute =>
-          reconciliationState.values[attribute] - incomingValues[attribute]))
-        const vectorThreshold = typeof threshold === "number" ? threshold : threshold[vector]
-        const action = divergence > vectorThreshold ? (smoothCorrection ? "correction" : "snap") : "preserve"
+      for (const [vector, members] of Object.entries(comparisonVectors)) {
+        const divergence = comparison?.vectors[vector].divergence ?? null
+        const action = !comparison ? "uncompared" : decisions[vector] === "correct"
+          ? (smoothCorrection ? "correction" : "snap") : "preserve"
         vectorActionEntries.push([vector, {divergence, action}])
-        if (action !== "preserve") {
+        if (action === "snap" || action === "correction") {
           members.forEach(attribute => {
             snappedAttributes.add(attribute)
-            thresholdSnappedAttributes.add(attribute)
+            if (policy !== "server_authoritative") thresholdSnappedAttributes.add(attribute)
           })
         }
       }
@@ -563,8 +633,10 @@ export function createActorRuntime({
       correction = null
     }
 
+    const correctionTargets = comparison
+      ? (course ? incomingTargets : projectedServer.values) : incomingTargets
     const reconciledValues = Object.fromEntries(Object.entries(reconciliationState.values).map(([attribute, value]) => {
-      return [attribute, snappedAttributes.has(attribute) ? incomingTargets[attribute] : value]
+      return [attribute, snappedAttributes.has(attribute) ? correctionTargets[attribute] : value]
     }))
 
     let clientState
@@ -573,7 +645,8 @@ export function createActorRuntime({
         ? 0
         : courseElapsedAt(course, clientNowMs, serverMinusClientMs, serverSample.sampled_at_ms)
       installCourse(course, baseRates, boundaries, elapsedMs, courseStartedAtIsServerTime)
-      currentValues = reconciledValues
+      currentValues = !comparison && policy === "server_authoritative" && course
+        ? incomingTargets : reconciledValues
       if ((smoothCorrection || extrapolate) && course === null) {
         currentRates = Object.fromEntries(Object.entries(reconciliationState.changeRates).map(([name, rate]) => [
           name, snappedAttributes.has(name) ? (extrapolate ? predictionRates[name] : incomingRates[name]) : rate,
@@ -647,15 +720,21 @@ export function createActorRuntime({
     if (correction) afterClientCorrection?.({...correction, after: clientState})
 
     localSampledAtMs = clientNowMs
-    if (lastServerSampleAtMs !== serverSample.sampled_at_ms || lastServerSampleReceivedAtMs === null) {
-      lastServerSampleReceivedAtMs = clientNowMs
-    }
-    lastServerSampleAtMs = serverSample.sampled_at_ms
-    lastServerSample = {
-      sampled_at_ms: serverSample.sampled_at_ms,
-      values: incomingValues,
-      change_rates: incomingRates,
-      course: course ?? null,
+    rememberLogical()
+    receivedSamples.add(serverSample.sampled_at_ms)
+    if (receivedSamples.size > 1024) receivedSamples.delete(receivedSamples.values().next().value)
+    if (comparison) lastComparedServerAtMs = serverSample.sampled_at_ms
+    if (lastServerSampleAtMs === null || serverSample.sampled_at_ms >= lastServerSampleAtMs) {
+      if (lastServerSampleAtMs !== serverSample.sampled_at_ms || lastServerSampleReceivedAtMs === null) {
+        lastServerSampleReceivedAtMs = clientNowMs
+      }
+      lastServerSampleAtMs = serverSample.sampled_at_ms
+      lastServerSample = {
+        sampled_at_ms: serverSample.sampled_at_ms,
+        values: incomingValues,
+        change_rates: incomingRates,
+        course: course ?? null,
+      }
     }
 
     return {
@@ -663,6 +742,7 @@ export function createActorRuntime({
       state: snapshot(),
       projectedServerValues: projectedServer.values,
       vectorActions,
+      comparison,
       serverSample: copyServerSample(lastServerSample),
     }
   }
@@ -984,24 +1064,6 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       !sameNumericRecord(snapshot.course.origin, entry.courseOrigin)
     const refreshFurthestCourse = sameCourseId && originChanged &&
       furthestProgressPolicy(snapshot.reconciliation ?? entry.reconciliation)
-    if (sameCourseId && !refreshFurthestCourse && entry.correction.mode !== "smooth") {
-      if (snapshot.controls !== undefined) replaceControls(actor, entry, snapshot.controls)
-      if (snapshot.control_inputs !== undefined) {
-        entry.contributions = contributionRecord(snapshot.control_inputs, entry)
-      }
-      const serverSample = entry.runtime.observeServerSample({
-        sampled_at_ms: snapshot.sampled_at_ms,
-        values: snapshot.values,
-        change_rates: snapshot.change_rates ?? {},
-      }, snapshot.course)
-      return {
-        accepted: false,
-        ignoredCourseSnapshot: true,
-        initial: false,
-        state: entry.runtime.sample(clientNowMs),
-        serverSample,
-      }
-    }
     const serverWonFurthestProgress = snapshot.furthest_progress_winner === "server" &&
       furthestProgressPolicy(reconciliation) && snapshot.course?.id !== entry?.courseId
     const receivedCourse = serverWonFurthestProgress && snapshot.course
@@ -1012,9 +1074,11 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
             : clientNowMs + serverMinusClientMs,
         }
       : snapshot.course ?? null
+    const policy = reconciliation && typeof reconciliation === "object" ? reconciliation.policy : reconciliation
+    const effectivePolicy = clientReconciliationPolicy(reconciliation) ? policy : "server_authoritative"
     const thresholdValue = threshold ?? thresholdForActor?.(actor, snapshot) ??
-      reconciliationThresholds(snapshot, reconciliation, entry?.changeRateBases, entry?.vectors)
-    const usesClientReconciliation = clientReconciliationPolicy(reconciliation)
+      (effectivePolicy === "server_authoritative" || effectivePolicy === "client_authoritative" ? 0 :
+        reconciliationThresholds(snapshot, reconciliation, entry?.changeRateBases, entry?.vectors))
     const usesClientResponsivePolicy = clientResponsivePolicy(reconciliation)
 
     let activeEntry = entry
@@ -1059,7 +1123,9 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       clientNowMs,
       serverMinusClientMs,
       threshold: thresholdValue,
-      reconcile: usesClientReconciliation && !refreshFurthestCourse && !serverWonFurthestProgress,
+      // Initial attachment installs the supplied state and prediction horizon.
+      reconcile: !initial && !refreshFurthestCourse && !serverWonFurthestProgress,
+      policy: effectivePolicy,
       recoverFromSnap: usesClientResponsivePolicy && !refreshFurthestCourse && !serverWonFurthestProgress,
       forceCourseRefresh: refreshFurthestCourse,
       course: receivedCourse,
@@ -1073,6 +1139,13 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     activeEntry.reconciliation = reconciliation
 
     const enriched = {...result, initial}
+    if (sameCourseId && !refreshFurthestCourse && entry.correction.mode !== "smooth" &&
+        result.accepted && !Object.values(result.vectorActions ?? {}).some(
+          action => action.action === "snap" || action.action === "correction")) {
+      if (snapshot.controls !== undefined) replaceControls(actor, entry, snapshot.controls)
+      if (snapshot.control_inputs !== undefined) entry.contributions = contributionRecord(snapshot.control_inputs, entry)
+      return {...enriched, accepted: false, ignoredCourseSnapshot: true}
+    }
     if (result.accepted) {
       activeEntry.courseId = snapshot.course?.id ?? null
       activeEntry.courseOrigin = snapshot.course?.origin ?? null

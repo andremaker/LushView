@@ -1,6 +1,6 @@
 defmodule LushView.Reconciliation do
   @moduledoc """
-  Projects client logical positions and advances server positions toward them.
+  Compares logical states at a common time and evaluates reconciliation policies.
   """
 
   @doc "Project a client position through the measured transit interval."
@@ -54,4 +54,96 @@ defmodule LushView.Reconciliation do
   end
 
   defp constrain_component(_value, velocity, _bounds), do: velocity
+  @doc "Compare matching logical attributes without applying a policy or tolerance."
+  def compare(local, remote, vectors) do
+    attributes =
+      Map.new(remote, fn {name, value} -> {name, value - Map.fetch!(local, name)} end)
+
+    results =
+      Map.new(vectors, fn {name, members} ->
+        delta =
+          Map.new(members, fn member ->
+            {member, Map.fetch!(remote, member) - Map.fetch!(local, member)}
+          end)
+
+        distance = delta |> Map.values() |> Enum.map(&(&1 * &1)) |> Enum.sum() |> :math.sqrt()
+
+        {name,
+         %{
+           delta: delta,
+           divergence: distance,
+           different?: Enum.any?(delta, fn {_, d} -> d != 0 end)
+         }}
+      end)
+
+    %{
+      attributes: attributes,
+      different?: Enum.any?(attributes, fn {_, d} -> d != 0 end),
+      vectors: results
+    }
+  end
+
+  @doc "Return policy decisions without changing either state."
+  def evaluate(comparison, reconciliation, bases) do
+    config = if is_map(reconciliation), do: reconciliation, else: %{}
+    policy = Map.get(config, :policy, Map.get(config, "policy", reconciliation))
+
+    explicit =
+      Map.get(
+        config,
+        :snap_threshold,
+        Map.get(
+          config,
+          :threshold,
+          Map.get(config, "snap_threshold", Map.get(config, "threshold"))
+        )
+      )
+
+    window =
+      Map.get(
+        config,
+        :snap_window_ms,
+        Map.get(
+          config,
+          "snap_window_ms",
+          if(
+            policy in [
+              :client_responsive,
+              :furthest_progress,
+              "client_responsive",
+              "furthest_progress"
+            ], do: 500)
+        )
+      )
+
+    Map.new(comparison.vectors, fn {name, result} ->
+      threshold =
+        cond do
+          is_number(explicit) ->
+            explicit
+
+          is_map(explicit) ->
+            Map.get(explicit, name, Map.get(explicit, to_string(name), 0))
+
+          is_number(window) ->
+            (result.delta
+             |> Map.keys()
+             |> Enum.map(&Map.get(bases, &1, 0))
+             |> Enum.max(fn -> 0 end)) * window / 1000
+
+          true ->
+            0
+        end
+
+      action =
+        cond do
+          policy in [:client_authoritative, "client_authoritative"] -> :accept
+          policy in [:server_authoritative, "server_authoritative"] -> :preserve
+          result.divergence > threshold -> :correct
+          true -> :preserve
+        end
+
+      {name, action}
+    end)
+  end
 end

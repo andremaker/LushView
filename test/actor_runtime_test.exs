@@ -613,7 +613,12 @@ defmodule LushView.ActorRuntimeTest do
              ActorRuntime.reconcile(
                socket,
                :pilot,
-               %{sampled_at_ms: 100, values: %{x: 10}, change_rates: %{x: 0}},
+               %{
+                 sampled_at_ms: 100,
+                 position_server_timestamp_ms: 1_000,
+                 values: %{x: 10},
+                 change_rates: %{x: 0}
+               },
                1_000
              )
 
@@ -627,7 +632,12 @@ defmodule LushView.ActorRuntimeTest do
              ActorRuntime.reconcile(
                socket,
                :pilot,
-               %{sampled_at_ms: 100, values: %{x: 20}, change_rates: %{x: 0}},
+               %{
+                 sampled_at_ms: 100,
+                 position_server_timestamp_ms: 1_000,
+                 values: %{x: 20},
+                 change_rates: %{x: 0}
+               },
                1_000
              )
 
@@ -640,7 +650,7 @@ defmodule LushView.ActorRuntimeTest do
     socket =
       actor_socket(
         %{x: %{value: 78.6, change_rate_base: 180, boundaries: {40, 360}}},
-        reconciliation: %{policy: :client_responsive, snap_window_ms: 500}
+        reconciliation: %{policy: :client_responsive, snap_threshold: 0}
       )
 
     sampled_at = socket.private.lush_view.actors["pilot"].attributes.x.sampled_at
@@ -661,7 +671,12 @@ defmodule LushView.ActorRuntimeTest do
              ActorRuntime.reconcile(
                socket,
                :pilot,
-               %{sampled_at_ms: 100, values: %{x: 53.166}, change_rates: %{x: 0}},
+               %{
+                 sampled_at_ms: 100,
+                 position_server_timestamp_ms: sampled_at,
+                 values: %{x: 53.166},
+                 change_rates: %{x: 0}
+               },
                sampled_at
              )
 
@@ -804,7 +819,12 @@ defmodule LushView.ActorRuntimeTest do
              ActorRuntime.reconcile(
                socket,
                :pilot,
-               %{sampled_at_ms: 100, values: %{x: 100, y: 100}, change_rates: %{x: 0, y: 0}},
+               %{
+                 sampled_at_ms: 100,
+                 position_server_timestamp_ms: 1_000,
+                 values: %{x: 100, y: 100},
+                 change_rates: %{x: 0, y: 0}
+               },
                1_000
              )
 
@@ -817,7 +837,13 @@ defmodule LushView.ActorRuntimeTest do
 
   test "stale client samples are rejected without changing the socket" do
     socket = actor_socket(%{x: %{value: 0, change_rate_base: 10}})
-    newer = %{sampled_at_ms: 200, values: %{x: 10}, change_rates: %{x: 0}}
+
+    newer = %{
+      sampled_at_ms: 200,
+      position_server_timestamp_ms: 1_000,
+      values: %{x: 10},
+      change_rates: %{x: 0}
+    }
 
     assert {:ok, socket} = ActorRuntime.reconcile(socket, :pilot, newer, 1_000)
 
@@ -867,7 +893,7 @@ defmodule LushView.ActorRuntimeTest do
                  "sampled_at_ms" => 100,
                  "values" => %{"x" => 10},
                  "change_rates" => %{"x" => 0},
-                 "position_age_ms" => 0
+                 "position_server_timestamp_ms" => 1_000
                },
                socket,
                1_000

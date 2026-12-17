@@ -4,15 +4,14 @@ import {createActorRuntime} from "../../priv/static/assets/js/lush_actor_runtime
 
 const fixtures = JSON.parse(readFileSync(new URL("../fixtures/vector_reconciliation_parity.json", import.meta.url)))
 
-// The elapsed projection remains observable, but threshold comparison uses
-// the raw values from the latest server sample.
+// Compare at the sample time, then project a correction to the present.
 {
   const runtime = createActorRuntime({
     values: {x: 110},
     changeRates: {x: 0},
     boundaries: {x: [0, 200]},
     vectors: {position: ["x"]},
-    sampledAtMs: 2_000,
+    sampledAtMs: 1_000,
   })
   const result = runtime.receive({
     sampled_at_ms: 1_000,
@@ -41,7 +40,7 @@ const fixtures = JSON.parse(readFileSync(new URL("../fixtures/vector_reconciliat
     changeRates: {x: 7},
     boundaries: {x: [0, 200]},
     vectors: {position: ["x"]},
-    sampledAtMs: 2_000,
+    sampledAtMs: 1_000,
   })
   const result = runtime.receive({
     sampled_at_ms: 1_000,
@@ -56,8 +55,8 @@ const fixtures = JSON.parse(readFileSync(new URL("../fixtures/vector_reconciliat
   assert.deepEqual(result.projectedServerValues, {x: 140},
     "the elapsed server projection remains available for threshold comparison")
   assert.equal(result.vectorActions.position.action, "snap")
-  assert.deepEqual(result.state.values, {x: 90},
-    "a snap adopts the raw reported server position")
+  assert.deepEqual(result.state.values, {x: 140},
+    "a snap adopts the projected server position")
   assert.deepEqual(result.state.changeRates, {x: 7},
     "a snap preserves the client's current logical rate")
 }
@@ -68,7 +67,7 @@ for (const fixture of fixtures.cases) {
     changeRates: fixture.client_change_rates,
     boundaries: fixture.boundaries,
     vectors: fixture.vectors,
-    sampledAtMs: fixture.client_now_ms,
+    sampledAtMs: Math.min(fixture.client_now_ms, fixture.sampled_at_ms - fixture.server_minus_client_ms),
   })
   const result = runtime.receive({
     sampled_at_ms: fixture.sampled_at_ms,
@@ -100,7 +99,7 @@ for (const fixture of fixtures.cases) {
       changeRates: fixture.client_change_rates,
       boundaries: fixture.boundaries,
       vectors: reversedVectors,
-      sampledAtMs: fixture.client_now_ms,
+      sampledAtMs: Math.min(fixture.client_now_ms, fixture.sampled_at_ms - fixture.server_minus_client_ms),
     }).receive({
       sampled_at_ms: fixture.sampled_at_ms,
       values: fixture.server_values,

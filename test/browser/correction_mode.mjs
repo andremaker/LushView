@@ -47,9 +47,9 @@ const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8
     actor: "remote", sampled_at_ms: 0, values: {x: 0}, change_rates: {x: 0},
     reconciliation: "server_authoritative", correction,
   }
-  adapter.receiveSnapshot(snapshot, {clientNowMs: 0})
+  adapter.receiveSnapshot(snapshot, {clientNowMs: 0, serverMinusClientMs: 0})
   const update = adapter.receiveSnapshot({...snapshot, sampled_at_ms: 100, values: {x: 10}}, {
-    clientNowMs: 100,
+    clientNowMs: 100, serverMinusClientMs: 0,
   })
   close(update.state.values.x, 0)
   close(adapter.getState("remote", 200).values.x, 10 * (1 - Math.exp(-1)))
@@ -59,7 +59,7 @@ const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8
   const runtime = createActorRuntime({values: {x: 0}, vectors: {position: ["x"]}, sampledAtMs: 0, correction})
   const events = []
   const result = runtime.receive({sampled_at_ms: 100, values: {x: 10}}, {
-    clientNowMs: 100, threshold: 1,
+    clientNowMs: 100, serverMinusClientMs: 0, threshold: 1,
     beforeClientCorrection: event => events.push(event),
     afterClientCorrection: event => events.push(event),
   })
@@ -82,8 +82,8 @@ const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8
   const course = {id: "same", started_at: 0, origin: {x: 0}, repeat: false,
     steps: [{completion: "all", actions: [{attribute: "x", factors: {target: 0, milliseconds: 1000}, options: {}}]}]}
   const snapshot = {actor: "remote", sampled_at_ms: 0, values: {x: 0}, correction, course}
-  adapter.receiveSnapshot(snapshot, {clientNowMs: 0})
-  const update = adapter.receiveSnapshot({...snapshot, sampled_at_ms: 100, values: {x: 10}}, {clientNowMs: 100})
+  adapter.receiveSnapshot(snapshot, {clientNowMs: 0, serverMinusClientMs: 0})
+  const update = adapter.receiveSnapshot({...snapshot, sampled_at_ms: 100, values: {x: 10}}, {clientNowMs: 100, serverMinusClientMs: 0})
   assert.equal(update.accepted, true, "correction mode consumes newer samples of the same course")
   close(update.state.values.x, 0)
   close(adapter.reportSample("remote", 150).values.x, 10)
@@ -94,7 +94,7 @@ const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8
   const runtime = createActorRuntime({values: {x: 0}, vectors: {position: ["x"]}, correction})
   let after = false
   const update = runtime.receive({sampled_at_ms: 100, values: {x: 10}}, {
-    clientNowMs: 100, threshold: 1,
+    clientNowMs: 100, serverMinusClientMs: 0, threshold: 1,
     beforeClientCorrection: () => false,
     afterClientCorrection: () => { after = true },
   })
@@ -121,8 +121,8 @@ const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8
   globalThis.cancelAnimationFrame = () => { frame = null }
   const renderer = createActorRenderer({root, getActorState: adapter.getState, getActorSerial: adapter.getSerial})
   const snapshot = {actor: "remote", sampled_at_ms: 0, values: {x: 0}, correction}
-  adapter.receiveSnapshot(snapshot, {clientNowMs: 0})
-  adapter.receiveSnapshot({...snapshot, sampled_at_ms: 100, values: {x: 10}}, {clientNowMs: 100})
+  adapter.receiveSnapshot(snapshot, {clientNowMs: 0, serverMinusClientMs: 0})
+  adapter.receiveSnapshot({...snapshot, sampled_at_ms: 100, values: {x: 10}}, {clientNowMs: 100, serverMinusClientMs: 0})
   renderer.render("remote", 100)
   assert.equal(typeof frame, "function", "stationary corrected actors keep rendering")
   frame(200)
@@ -175,8 +175,8 @@ const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8
 }
 
 {
-  const runtime = createActorRuntime({values: {x: 80}, changeRates: {x: 10}, vectors: {motion: ["x"]},
-    sampledAtMs: 1200, correction})
+  const runtime = createActorRuntime({values: {x: 78}, changeRates: {x: 10}, vectors: {motion: ["x"]},
+    sampledAtMs: 1000, correction})
   const result = runtime.receive({sampled_at_ms: 1000, values: {x: 0}, change_rates: {x: 10}}, {
     clientNowMs: 1200, serverMinusClientMs: 0, threshold: 1,
   })

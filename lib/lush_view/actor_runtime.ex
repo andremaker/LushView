@@ -9,7 +9,7 @@ defmodule LushView.ActorRuntime do
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [attach_hook: 4, push_event: 3]
 
-  alias LushView.{ActionCourse, ActorSerial}
+  alias LushView.{ActionCourse, ActorSerial, Reconciliation}
   require Logger
 
   @runtime_key :lush_view
@@ -96,7 +96,6 @@ defmodule LushView.ActorRuntime do
         with {:ok, socket, actor_state, _controlled?} <-
                apply_reported_control(params, actor_name, actor_state, socket, now_ms),
              {:ok, report} <- normalize_client_report(params, actor_state),
-             report <- Map.put(report, :change_rates, current_change_rates(actor_state)),
              {:ok, socket} <- reconcile(socket, actor_name, report, now_ms) do
           actor_state = get_in(runtime(socket), [@actors_key, actor_name])
 
@@ -624,8 +623,15 @@ defmodule LushView.ActorRuntime do
         counter = counter + 1
 
         {{name,
-          build_actor_state(name, actor_config, sampled_at, ActorSerial.server(session, counter))},
-         counter}
+          remember_state(
+            nil,
+            build_actor_state(
+              name,
+              actor_config,
+              sampled_at,
+              ActorSerial.server(session, counter)
+            )
+          )}, counter}
       end)
 
     actor_states = Map.new(actor_states)
@@ -729,6 +735,11 @@ defmodule LushView.ActorRuntime do
       target_change_rates: %{},
       target_sampled_at: nil,
       last_client_sampled_at: nil,
+      last_received_sampled_at: nil,
+      last_compared_sampled_at: nil,
+      seen_client_samples: [],
+      temporal_history: [],
+      last_comparison: nil,
       reconciliation: Map.get(actor_config, :reconciliation),
       correction: Map.get(actor_config, :correction),
       extrapolation: Map.get(actor_config, :extrapolation),
@@ -765,7 +776,7 @@ defmodule LushView.ActorRuntime do
         config = LushView.Actor.validate!(actors: [{id, options}]).actors[id]
         counter = Map.fetch!(runtime, :actor_serial_counter) + 1
         serial = ActorSerial.server(Map.fetch!(runtime, :actor_session), counter)
-        actor = build_actor_state(id, config, now_ms, serial)
+        actor = remember_state(nil, build_actor_state(id, config, now_ms, serial))
         metadata = %{name: id, serial: serial, config: config, controls: %{}}
 
         socket =
@@ -1107,7 +1118,25 @@ defmodule LushView.ActorRuntime do
           |> Enum.reject(fn {_actor_name, actor_state} -> is_nil(actor_state) end)
           |> Map.new()
 
-        {:ok, publish_actor_snapshots(socket, actors, System.monotonic_time(:millisecond))}
+        socket = publish_actor_snapshots(socket, actors, System.monotonic_time(:millisecond))
+
+        socket =
+          if Phoenix.LiveView.connected?(socket) do
+            Enum.reduce(actors, socket, fn {actor, state}, socket ->
+              runtime = runtime(socket)
+
+              push_runtime_event(socket, "lush:actor_controls", %{
+                actor: actor,
+                serial: state.serial,
+                controls: serializable_controls(actor_controls(runtime, actor), runtime),
+                control_inputs: control_input_snapshot(runtime, state)
+              })
+            end)
+          else
+            socket
+          end
+
+        {:ok, socket}
 
       :error ->
         {:error, :unknown_control, socket}
@@ -1314,7 +1343,8 @@ defmodule LushView.ActorRuntime do
 
     {actors, tick_index} =
       Enum.reduce(actors, {%{}, MapSet.new()}, fn {actor_name, actor_state}, {actors, index} ->
-        {actor_state, _values} = advance_actor_attributes(actor_state, now_ms)
+        {advanced, _values} = advance_actor_attributes(actor_state, now_ms)
+        actor_state = remember_state(actor_state, advanced)
 
         {Map.put(actors, actor_name, actor_state),
          update_actor_tick_index(index, actor_name, actor_state)}
@@ -1369,44 +1399,78 @@ defmodule LushView.ActorRuntime do
          :ok <- fresh_sample(actor_state, sampled_at),
          {:ok, values, change_rates} <- validate_report(report, attributes, vectors),
          {:ok, age_ms} <- sample_age_ms(report, now_ms) do
+      comparison_time = Map.get(report, :position_server_timestamp_ms)
+      comparison = compare_at(actor_state, comparison_time, now_ms, values)
       bounds = Map.new(attributes, fn {name, state} -> {name, state.boundaries} end)
       projected = advance_values(values, change_rates, bounds, age_ms)
 
+      decisions =
+        if comparison,
+          do:
+            Reconciliation.evaluate(
+              comparison,
+              actor_state.reconciliation,
+              Map.new(attributes, fn {name, state} -> {name, state.change_rate_base || 0} end)
+            ),
+          else: %{}
+
       socket = advance_actor(socket, actor_name, now_ms)
-      runtime = runtime(socket)
-      actor_state = get_in(runtime, [@actors_key, actor_name])
+      actor_state = get_in(runtime(socket), [@actors_key, actor_name])
+
+      actor_state = %{
+        actor_state
+        | last_received_sampled_at:
+            max(actor_state.last_received_sampled_at || sampled_at, sampled_at),
+          seen_client_samples: Enum.take([sampled_at | actor_state.seen_client_samples], 256),
+          last_comparison: comparison || actor_state.last_comparison,
+          last_compared_sampled_at:
+            if(comparison, do: sampled_at, else: actor_state.last_compared_sampled_at)
+      }
 
       actor_state =
-        if client_authoritative?(actor_state.reconciliation) do
-          attributes =
-            Map.new(actor_state.attributes, fn {name, state} ->
-              case Map.fetch(projected.values, name) do
-                {:ok, value} ->
-                  rate = Map.fetch!(projected.change_rates, name)
-                  {value, rate} = clamp_and_constrain(value, rate, state.boundaries)
-                  {name, %{state | value: value, change_rate: rate, sampled_at: now_ms}}
+        cond do
+          client_authoritative?(actor_state.reconciliation) ->
+            attributes =
+              Map.new(actor_state.attributes, fn {name, state} ->
+                case Map.fetch(projected.values, name) do
+                  {:ok, value} ->
+                    rate = Map.fetch!(projected.change_rates, name)
+                    {value, rate} = clamp_and_constrain(value, rate, state.boundaries)
+                    {name, %{state | value: value, change_rate: rate, sampled_at: now_ms}}
 
-                :error ->
-                  {name, state}
-              end
-            end)
+                  :error ->
+                    {name, state}
+                end
+              end)
 
-          %{
+            %{
+              actor_state
+              | attributes: attributes,
+                targets: %{},
+                target_change_rates: %{},
+                target_sampled_at: nil,
+                last_client_sampled_at: sampled_at
+            }
+
+          comparison != nil ->
+            corrected =
+              decisions
+              |> Enum.filter(fn {_, action} -> action == :correct end)
+              |> Enum.flat_map(fn {name, _} -> Map.fetch!(vectors, name) end)
+
+            targets = Map.take(projected.values, corrected)
+            rates = Map.take(projected.change_rates, corrected)
+
+            %{
+              actor_state
+              | targets: targets,
+                target_change_rates: rates,
+                target_sampled_at: if(corrected != [], do: now_ms),
+                last_client_sampled_at: sampled_at
+            }
+
+          true ->
             actor_state
-            | attributes: attributes,
-              targets: %{},
-              target_change_rates: %{},
-              target_sampled_at: nil,
-              last_client_sampled_at: sampled_at
-          }
-        else
-          %{
-            actor_state
-            | targets: projected.values,
-              target_change_rates: projected.change_rates,
-              target_sampled_at: now_ms,
-              last_client_sampled_at: sampled_at
-          }
         end
 
       socket = update_actor_state(socket, actor_name, actor_state)
@@ -1952,11 +2016,17 @@ defmodule LushView.ActorRuntime do
 
   defp sample_time(_report), do: {:error, :invalid_sample_timestamp}
 
-  defp fresh_sample(%{last_client_sampled_at: previous}, sampled_at)
+  defp fresh_sample(%{seen_client_samples: seen} = state, sampled_at) do
+    if sampled_at in seen,
+      do: {:error, :stale_sample},
+      else: fresh_uncompared_sample(state, sampled_at)
+  end
+
+  defp fresh_uncompared_sample(%{last_client_sampled_at: previous}, sampled_at)
        when is_number(previous) and sampled_at <= previous,
        do: {:error, :stale_sample}
 
-  defp fresh_sample(_actor_state, _sampled_at), do: :ok
+  defp fresh_uncompared_sample(_actor_state, _sampled_at), do: :ok
 
   defp sample_age_ms(report, now_ms) do
     case Map.get(report, :position_server_timestamp_ms) do
@@ -1983,8 +2053,45 @@ defmodule LushView.ActorRuntime do
 
   defp finite_number?(_number), do: false
 
+  # Checkpoints contain logical state only. Projecting a checkpoint is pure and
+  # never changes the live course or invokes application callbacks.
+  defp state_time(state) do
+    state.attributes |> Map.values() |> Enum.map(& &1.sampled_at) |> Enum.max(fn -> nil end)
+  end
+
+  defp remember_state(previous, state) do
+    history = if previous, do: Map.get(previous, :temporal_history, []), else: []
+    time = state_time(state)
+
+    if is_number(time) do
+      checkpoint = Map.drop(state, [:temporal_history, :last_comparison, :seen_client_samples])
+      history = [{time, checkpoint} | Enum.reject(history, fn {t, _} -> t == time end)]
+      history = history |> Enum.filter(fn {t, _} -> t >= time - 5_000 end) |> Enum.take(256)
+      %{state | temporal_history: history}
+    else
+      state
+    end
+  end
+
+  defp compare_at(_state, nil, _now, _remote), do: nil
+  defp compare_at(_state, time, now, _remote) when time > now, do: nil
+  defp compare_at(_state, time, now, _remote) when time < now - 5_000, do: nil
+
+  defp compare_at(state, time, _now, remote) do
+    case Enum.find(state.temporal_history, fn {t, _} -> t <= time end) do
+      nil ->
+        nil
+
+      {_t, checkpoint} ->
+        {historical, _} = advance_actor_attributes(checkpoint, time)
+        local = Map.new(historical.attributes, fn {name, attr} -> {name, attr.value} end)
+        Reconciliation.compare(local, remote, state.vectors)
+    end
+  end
+
   defp update_actor_state(socket, actor_name, actor_state) do
     runtime = runtime(socket)
+    actor_state = remember_state(get_in(runtime, [@actors_key, actor_name]), actor_state)
     actors = Map.put(Map.get(runtime, @actors_key, %{}), actor_name, actor_state)
 
     tick_index =
@@ -2115,9 +2222,6 @@ defmodule LushView.ActorRuntime do
       if Atom.to_string(key) == name, do: key
     end)
   end
-
-  defp current_change_rates(actor_state),
-    do: Map.new(actor_state.attributes, fn {name, state} -> {name, state.change_rate} end)
 
   defp normalize_named_values(values, attributes) when is_map(values) do
     Enum.reduce_while(values, {:ok, %{}}, fn {raw_name, value}, {:ok, normalized} ->
@@ -2533,8 +2637,8 @@ defmodule LushView.ActorRuntime do
       |> Map.get(:actor_tick_index, MapSet.new())
       |> Map.new(fn actor_name ->
         actor_state = Map.fetch!(actors, actor_name)
-        {actor_state, _values} = advance_actor_attributes(actor_state, now_ms)
-        {actor_name, actor_state}
+        {advanced, _values} = advance_actor_attributes(actor_state, now_ms)
+        {actor_name, remember_state(actor_state, advanced)}
       end)
 
     if map_size(advanced_actors) == 0 do

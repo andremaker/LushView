@@ -270,4 +270,19 @@ defmodule LushView.ActorLifecycleIndexTest do
     assert socket.private.lush_view.actor_contribution_index == %{}
     assert socket.private.lush_view.control_contributions == %{}
   end
+
+  test "enabling a shared control publishes control updates for each affected actor" do
+    socket = socket()
+    socket = put_in(socket.private.live_temp, %{push_events: []})
+
+    assert {:ok, socket} = ActorRuntime.set_control_enabled(socket, :shared, false)
+
+    updates =
+      for ["lush:actor_controls", %{actor: actor, controls: controls}] <-
+            Phoenix.LiveView.Utils.get_push_events(socket),
+          into: %{},
+          do: {actor, controls["shared"].enabled}
+
+    assert updates == %{"pilot" => false, "drone" => false}
+  end
 end

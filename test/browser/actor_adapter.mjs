@@ -79,7 +79,7 @@ elapsedServerAdapter.attachActor("ship", {
   changeRateBases: {x: 180, y: 180},
   boundaries: {},
   vectors: {position: ["x", "y"]},
-  sampledAtMs: 1000,
+  sampledAtMs: 980,
   reconciliation: "client_responsive",
 })
 const elapsedServerSample = elapsedServerAdapter.receiveSnapshot({
@@ -93,11 +93,11 @@ const elapsedServerSample = elapsedServerAdapter.receiveSnapshot({
   reconciliation: {policy: "client_responsive", snap_window_ms: 500},
 }, {clientNowMs: 1325, serverMinusClientMs: 20})
 assert.equal(elapsedServerSample.vectorActions.position.action, "snap",
-  "threshold comparison uses the raw server sample even when its projection is closer")
+  "threshold comparison uses the local state at the server sample time")
 assert.equal(elapsedServerSample.vectorActions.position.divergence, 148,
-  "divergence is measured from the current client value to the raw server value")
-assert.deepEqual(elapsedServerSample.state.values, {x: 0, y: 0},
-  "an over-threshold sample snaps to its raw reported values")
+  "divergence is measured at matching timestamps")
+assert.ok(Math.abs(elapsedServerSample.state.values.x - 62.1) < 1e-9,
+  "an over-threshold sample is projected to the present")
 assert.deepEqual(elapsedServerSample.state.changeRates, {x: 0, y: 0},
   "the snap preserves the client's logical rates")
 assert.ok(Math.abs(elapsedServerSample.projectedServerValues.x - 62.1) < 1e-9,
@@ -110,7 +110,7 @@ explicitAdapter.attachActor("ship", {
   changeRateBases: {x: 180, y: 180},
   boundaries: {},
   vectors: {position: ["x", "y"]},
-  sampledAtMs: 1000,
+  sampledAtMs: 980,
   reconciliation: "client_responsive",
 })
 const explicitOverride = explicitAdapter.receiveSnapshot({
@@ -133,7 +133,7 @@ perVectorAdapter.attachActor("rig", {
   changeRateBases: {x: 180, opacity: 20},
   boundaries: {},
   vectors: {motion: ["x"], light: ["opacity"]},
-  sampledAtMs: 1000,
+  sampledAtMs: 980,
   reconciliation: "client_responsive",
 })
 const perVector = perVectorAdapter.receiveSnapshot({
@@ -183,10 +183,10 @@ const clientAuthorityOutsideThreshold = clientAuthorityAdapter.receiveSnapshot({
   vectors: {position: ["x", "y"]},
   reconciliation: {policy: "client_authoritative", snap_window_ms: 500},
 }, {clientNowMs: 1_100, serverMinusClientMs: 0})
-assert.equal(clientAuthorityOutsideThreshold.vectorActions.position.action, "snap",
-  "client-authoritative policy still snaps when divergence exceeds the configured threshold")
-assert.equal(clientAuthorityAdapter.getState("client", 1_100).values.x, 200)
-assert.equal(clientAuthorityAdapter.reportSample("client", 1_100).values.x, 200,
+assert.equal(clientAuthorityOutsideThreshold.vectorActions.position.action, "preserve",
+  "client-authoritative policy preserves valid local state regardless of divergence")
+assert.equal(clientAuthorityAdapter.getState("client", 1_100).values.x, 80)
+assert.equal(clientAuthorityAdapter.reportSample("client", 1_100).values.x, 80,
   "client-authoritative policy does not send a client-responsive snap recovery target")
 
 const authoritativeCameraAdapter = createActorAdapter()
@@ -285,7 +285,7 @@ const selectedServerEndpoint = explicitServerWinnerAdapter.receiveSnapshot({
   },
 }, {clientNowMs: 1_600, serverMinusClientMs: 50, threshold: 1_000})
 assert.equal(selectedServerEndpoint.accepted, true)
-assert.equal(explicitServerWinnerAdapter.getState("pilot", 1_600).values.x, 11,
-  "an explicit server-winner correction adopts the raw reported position despite latency and threshold")
+assert.equal(explicitServerWinnerAdapter.getState("pilot", 1_600).values.x, 13.75,
+  "an explicit server-winner correction advances the course to the current time")
 assert.equal(explicitServerWinnerAdapter.getState("pilot", 1_600).changeRates.x, 5,
-  "the new configured course sets its own rate after raw-position correction")
+  "the new configured course retains its own rate")
