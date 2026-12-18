@@ -479,13 +479,13 @@ defmodule LushView.ActorTest do
                    )
                  end
 
-    assert_raise ArgumentError,
-                 "actors.circle.attributes.x.change_rate_base: is required and must be a positive finite number for vector members",
-                 fn ->
-                   Actor.validate!(
-                     actors: [circle: [attributes: %{x: %{value: 0}}, vectors: [direction: {:x}]]]
-                   )
-                 end
+    normalized =
+      Actor.validate!(
+        actors: [circle: [attributes: %{x: %{value: 0}}, vectors: [direction: {:x}]]]
+      )
+
+    assert normalized.actors["circle"].attributes.x.change_rate_base ==
+             LushView.Config.default_change_rate_base()
 
     assert_raise ArgumentError,
                  "actors.circle.vectors.direction: references unknown attribute :z",

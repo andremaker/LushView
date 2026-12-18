@@ -9,6 +9,13 @@ defmodule LushView.Actor do
   An attribute's `:on_boundary` sets the default action behavior at its limits.
   It accepts `:clamp` (the default) or `:stop_action`. A move may explicitly
   override that default with its own `:on_boundary` option.
+
+  An omitted or nil `:change_rate_base` inherits the global
+  `:default_change_rate_base` setting, which defaults to 10. Configure it with
+  `config :lush_view, :default_change_rate_base, 20`. The setting is validated
+  at compile time and copied into each attribute when its actor is created.
+  Explicit attribute values take precedence. Changing the setting requires
+  recompiling LushView.
   """
 
   @reserved_actor :__lush__
@@ -137,7 +144,10 @@ defmodule LushView.Actor do
   end
 
   defp normalize_actor!(name, options) do
-    attributes = options |> Map.get(:attributes, %{}) |> normalize_attributes!(name)
+    default_base_rate = LushView.Config.default_change_rate_base()
+
+    attributes =
+      options |> Map.get(:attributes, %{}) |> normalize_attributes!(name, default_base_rate)
     vectors = options |> Map.get(:vectors, []) |> normalize_vectors!(name, attributes)
     initial_course = Map.get(options, :initial_course)
     correction = normalize_correction!(Map.get(options, :correction), "actors.#{name}.correction")
@@ -210,7 +220,7 @@ defmodule LushView.Actor do
   defp normalize_extrapolation!(_config, path),
     do: fail!(path, "must be a map containing a positive max_ms")
 
-  defp normalize_attributes!(attributes, actor) do
+  defp normalize_attributes!(attributes, actor, default_base_rate) do
     attributes
     |> named_options!("actors.#{actor}.attributes")
     |> Enum.reduce(%{}, fn {name, definition}, normalized ->
@@ -228,7 +238,13 @@ defmodule LushView.Actor do
 
       validate_number!(Map.fetch!(definition, :value), "#{path}.value")
 
-      validate_optional_rate!(Map.get(definition, :change_rate_base), "#{path}.change_rate_base",
+      definition = Map.put_new(definition, :change_rate_base, default_base_rate)
+      definition =
+        if is_nil(definition.change_rate_base),
+          do: Map.put(definition, :change_rate_base, default_base_rate),
+          else: definition
+
+      validate_optional_rate!(definition.change_rate_base, "#{path}.change_rate_base",
         positive: true
       )
 
