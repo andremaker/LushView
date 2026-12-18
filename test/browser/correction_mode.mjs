@@ -6,6 +6,35 @@ const correction = {mode: "smooth", time_constant_ms: 100}
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8,
   `expected ${expected}, got ${actual}`)
 
+for (const [start, target, boundary] of [[5, -5, 0], [5, 15, 10]]) {
+  const runtime = createActorRuntime({values: {x: 0, y: start + (boundary === 0 ? 2 : -2)},
+    boundaries: {y: [0, 10]}, correction: {mode: "smooth", time_constant_ms: 1000}})
+  const course = {id: "boundary", started_at: 100, origin: {x: 10, y: start}, repeat: false,
+    boundary_policies: {y: "stop_action"}, steps: [{completion: "all", actions: [
+      {attribute: "x", factors: {target: 20, milliseconds: 1000}, options: {}},
+      {attribute: "y", factors: {target, milliseconds: 1000}, options: {}},
+    ]}]}
+  runtime.receive({sampled_at_ms: 100, values: {x: 10, y: start}}, {
+    clientNowMs: 100, reconcile: false, course,
+  })
+  const before = runtime.sample(599)
+  assert.notEqual(before.values.y, boundary, "correction remains active before the hit")
+  const hit = runtime.sample(600)
+  close(hit.values.y, boundary)
+  close(hit.changeRates.y, 0)
+  assert.ok(hit.values.x < 15, "other attributes retain smooth correction")
+  close(runtime.sample(800).values.y, boundary)
+}
+
+{
+  const runtime = createActorRuntime({values: {y: 4}, boundaries: {y: [0, 10]}, correction})
+  const update = runtime.receive({sampled_at_ms: 100, values: {y: 0}, change_rates: {y: 0}}, {
+    clientNowMs: 100, reconcile: false,
+  })
+  close(update.state.values.y, 0)
+  close(runtime.sample(150).values.y, 0)
+}
+
 {
   const runtime = createActorRuntime({values: {x: 0}, sampledAtMs: 0, correction})
   const result = runtime.receive({sampled_at_ms: 100, values: {x: 10}, change_rates: {x: 0}}, {

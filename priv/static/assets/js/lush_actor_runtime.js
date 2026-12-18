@@ -180,6 +180,17 @@ export function createActorRuntime({
     correctionOffsets = Object.fromEntries(Object.entries(currentValues)
       .map(([name, value]) => [name, previous.values[name] - value])
       .filter(([, offset]) => Math.abs(offset) > 1e-6))
+    discardBoundaryCorrections()
+  }
+
+  function discardBoundaryCorrections() {
+    for (const name of Object.keys(correctionOffsets)) {
+      const bounds = Object.hasOwn(attributeBounds, name) ? attributeBounds[name] : null
+      if (bounds && currentRates[name] === 0 &&
+          (currentValues[name] === bounds[0] || currentValues[name] === bounds[1])) {
+        delete correctionOffsets[name]
+      }
+    }
   }
 
   function projectCourseSample(course, values, sampledAtMs, ageMs, baseRates, boundaries) {
@@ -280,6 +291,7 @@ export function createActorRuntime({
         .map(([name, offset]) => [name, offset * decay])
         .filter(([, offset]) => Math.abs(offset) > 1e-6))
     }
+    discardBoundaryCorrections()
     advanceSnapRecovery(nowMs)
     rememberLogical()
     return snapshot()
