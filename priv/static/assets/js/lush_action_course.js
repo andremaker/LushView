@@ -31,13 +31,14 @@ export function startActionCourse(definition, {baseRates = {}, boundaries = {}} 
   }
 
   for (const action of course.steps[0].actions) {
-    resolveAction(action, course.origin, baseRateValues, boundaryValues)
+    resolveAction(action, course.origin, baseRateValues, boundaryValues, course.boundaryPolicies)
   }
 
   return {
     definition: course,
     baseRates: baseRateValues,
     boundaries: boundaryValues,
+    boundaryPolicies: course.boundaryPolicies,
     progress: {
       elapsedMs: 0,
       stepIndex: 0,
@@ -93,7 +94,7 @@ export function advanceActionCourse(cursor, currentValues, elapsedMs) {
       let resolvedActions
       try {
         resolvedActions = step.actions.flatMap(action =>
-          resolveAction(action, nextValues, cursor.baseRates, cursor.boundaries),
+          resolveAction(action, nextValues, cursor.baseRates, cursor.boundaries, cursor.boundaryPolicies),
         )
       } catch (error) {
         if (!(error instanceof RangeError)) throw error
@@ -237,14 +238,28 @@ function normalizeCourse(definition) {
   }
 
   const origin = finiteRecord(definition.origin, "course.origin")
+  const boundaryPolicies = boundaryPolicyRecord(definition.boundary_policies ?? {}, origin)
   const steps = definition.steps.map((step, index) => normalizeStep(step, index))
   return {
     id: definition.id,
     startedAt: definition.started_at,
     origin,
     repeat: definition.repeat,
+    boundaryPolicies,
     steps,
   }
+}
+
+export function boundaryPolicyRecord(policies, values) {
+  if (!policies || typeof policies !== "object" || Array.isArray(policies)) {
+    throw new TypeError("boundary policies must be a map")
+  }
+  for (const [name, policy] of Object.entries(policies)) {
+    if (!Object.hasOwn(values, name) || !["clamp", "stop_action"].includes(policy)) {
+      throw new TypeError(`invalid boundary policy for ${name}`)
+    }
+  }
+  return {...policies}
 }
 
 function normalizeStep(step, index) {
@@ -302,7 +317,7 @@ function normalizeAction(action, stepIndex, actionIndex) {
     throw new TypeError(`${label}.options must be a map`)
   }
   for (const key of Object.keys(options)) {
-    if (key !== "on_boundary" && key !== "on_zero") {
+    if (key !== "on_boundary" && key !== "on_zero" && key !== "acceleration") {
       throw new TypeError(`${label}.options contains unknown option ${key}`)
     }
   }
@@ -313,16 +328,25 @@ function normalizeAction(action, stepIndex, actionIndex) {
     throw new TypeError(`${label}.options.on_zero must be "skip_step" or "end_course"`)
   }
 
+  const acceleration = options.acceleration ?? 0
+  if (Object.hasOwn(options, "acceleration") && !entries.some(([key]) => key === "rate" || key === "base_rate")) {
+    throw new TypeError("acceleration requires a rate factor")
+  }
+  if (Array.isArray(acceleration) ?
+    acceleration.length !== attributes.length || !acceleration.every(Number.isFinite) :
+    !Number.isFinite(acceleration)) throw new TypeError("acceleration must be finite and match the vector")
+
   return {
     attribute: action.attribute,
     attributes,
     factors,
-    onBoundary: options.on_boundary ?? "clamp",
+    acceleration,
+    onBoundary: options.on_boundary,
     onZero: options.on_zero ?? "skip_step",
   }
 }
 
-function resolveAction(action, values, baseRates, boundaries) {
+function resolveAction(action, values, baseRates, boundaries, boundaryPolicies) {
   const factors = action.factors
   const amountKey = Object.hasOwn(factors, "add") ? "add" :
     Object.hasOwn(factors, "target") ? "target" : null
@@ -336,12 +360,17 @@ function resolveAction(action, values, baseRates, boundaries) {
     const rate = rateKey === "rate" ? factorComponent(factors.rate, index) :
       rateKey === "base_rate" ? baseRates[attribute] * factorComponent(factors.base_rate, index) : null
     let duration = Object.hasOwn(factors, "milliseconds") ? factors.milliseconds : null
-    const derived = deriveFactors(amount, rate, duration)
+    const acceleration = factorComponent(action.acceleration, index)
+    const derived = deriveMotionFactors(amount, rate, duration, acceleration)
     duration = derived.duration
+    let stopBoundary = null
 
-    if (action.onBoundary === "stop_action") {
-      const boundaryMs = timeToBoundary(current, derived.rate, boundaries[attribute])
-      if (boundaryMs !== null) duration = Math.min(duration, boundaryMs)
+    if ((action.onBoundary ?? boundaryPolicies[attribute] ?? "clamp") === "stop_action") {
+      const boundary = motionBoundary(current, derived.rate, acceleration, boundaries[attribute])
+      if (boundary !== null && boundary.timeMs <= duration) {
+        duration = boundary.timeMs
+        stopBoundary = boundary.value
+      }
     }
 
     const amountRateAction = amount !== null && rate !== null
@@ -349,7 +378,9 @@ function resolveAction(action, values, baseRates, boundaries) {
       attribute,
       group: action.attribute,
       rate: derived.rate,
+      acceleration,
       durationMs: duration,
+      stopBoundary,
       onZero: action.onZero,
       zeroAmountRate: amountRateAction && amount === 0 && derived.duration === 0,
     }
@@ -358,6 +389,49 @@ function resolveAction(action, values, baseRates, boundaries) {
 
 function factorComponent(value, index) {
   return Array.isArray(value) ? value[index] : value
+}
+
+function motionTime(distance, rate, acceleration) {
+  const discriminant = rate * rate + 2 * acceleration * distance
+  if (discriminant < 0) return null
+  const root = Math.sqrt(discriminant)
+  const times = [(-rate + root) / acceleration, (-rate - root) / acceleration].filter(t => t >= 0)
+  return times.length ? Math.min(...times) : null
+}
+
+function deriveMotionFactors(amount, rate, duration, acceleration) {
+  if (acceleration === 0) return deriveFactors(amount, rate, duration)
+  if (amount === null && rate !== null && duration !== null) {
+    ensurePositiveTime(duration)
+    const seconds = duration / 1000
+    return checkedFactors(rate * seconds + 0.5 * acceleration * seconds * seconds, rate, duration)
+  }
+  if (amount !== null && rate !== null && duration === null && rate > 0) {
+    const initial = amount < 0 ? -rate : rate
+    const seconds = motionTime(amount, initial, acceleration)
+    if (seconds === null) throw new RangeError("target is unreachable with the given acceleration")
+    return checkedFactors(amount, initial, seconds * 1000)
+  }
+  throw new TypeError("acceleration requires a rate factor")
+}
+
+function motionBoundary(value, rate, acceleration, bounds) {
+  if (!bounds) return null
+  if (acceleration === 0) {
+    const timeMs = timeToBoundary(value, rate, bounds)
+    return timeMs === null ? null : {timeMs, value: rate > 0 ? bounds[1] : bounds[0]}
+  }
+  const times = []
+  for (const [index, boundary] of bounds.entries()) {
+    if (boundary === value && (index === 0 ? rate < 0 || rate === 0 && acceleration < 0 :
+      rate > 0 || rate === 0 && acceleration > 0)) return {timeMs: 0, value: boundary}
+    const discriminant = rate * rate + 2 * acceleration * (boundary - value)
+    if (discriminant < 0) continue
+    const root = Math.sqrt(discriminant)
+    times.push(...[(-rate + root) / acceleration, (-rate - root) / acceleration]
+      .filter(t => t > 0).map(seconds => ({timeMs: seconds * 1000, value: boundary})))
+  }
+  return times.reduce((first, next) => !first || next.timeMs < first.timeMs ? next : first, null)
 }
 
 function deriveFactors(amount, rate, duration) {
@@ -411,10 +485,14 @@ function advanceResolvedActions(actions, values, elapsedBefore, elapsedAfter, bo
     const elapsedBeforeAction = Math.min(elapsedBefore, action.durationMs)
     const elapsedAfterAction = Math.min(elapsedAfter, action.durationMs)
     const actionElapsed = Math.max(elapsedAfterAction - elapsedBeforeAction, 0)
-    const projected = nextValues[name] + action.rate * (actionElapsed / 1000)
-    const constrained = constrain(projected, action.rate, boundaries[name])
-    nextValues[name] = constrained.value
-    changeRates[name] = elapsedAfter >= action.durationMs ? 0 : constrained.rate
+    const before = elapsedBeforeAction / 1000, after = elapsedAfterAction / 1000
+    const acceleration = action.acceleration ?? 0
+    const projected = nextValues[name] + action.rate * (actionElapsed / 1000) +
+      0.5 * acceleration * (after * after - before * before)
+    const constrained = constrain(projected, action.rate + acceleration * after, boundaries[name])
+    const finished = elapsedAfterAction >= action.durationMs
+    nextValues[name] = finished && action.stopBoundary !== null ? action.stopBoundary : constrained.value
+    changeRates[name] = finished ? 0 : constrained.rate
   }
 
   return {values: nextValues, changeRates}

@@ -27,3 +27,25 @@ assert.equal(runtime.createActor("moving", {attributes: {x: {value: 0}}, initial
 assert.equal(runtime.getState("moving", 1500).values.x, 5)
 assert.equal(runtime.removeActor("moving"), true)
 assert.equal(runtime.getState("moving", 2000), null)
+
+const boundedCourse = {id: "bounded", repeat: false, steps: [{completion: "all", actions: [
+  {attribute: "y", factors: {rate: 20, milliseconds: 1000}, options: {}},
+]}]}
+assert.equal(runtime.createActor("bounded", {attributes: {y: {
+  value: 0, boundaries: [0, 10], on_boundary: "stop_action",
+}}, initial_course: boundedCourse}, {nowMs: 1000}).accepted, true)
+assert.equal(runtime.getState("bounded", 1600).values.y, 10)
+assert.equal(runtime.getState("bounded", 1600).courseActive, false)
+assert.equal(runtime.startCourse("bounded", boundedCourse, {nowMs: 2000}).accepted, true)
+assert.equal(runtime.getState("bounded", 2100).courseActive, false)
+
+const serverRuntime = createActorAdapter()
+serverRuntime.reset("aaaaaaaaaaaaaaaaaaaaaaaa")
+const received = serverRuntime.receiveSnapshot({actor: "server-bounded", serial: "0:aaaaaaaaaaaaaaaaaaaaaaaa:1",
+  created: true, sampled_at_ms: 1000,
+  values: {y: 0}, change_rates: {y: 0}, boundaries: {y: [0, 10]}, boundary_policies: {y: "stop_action"},
+  reconciliation: "client_responsive"}, {clientNowMs: 1000, serverMinusClientMs: 0})
+assert.equal(received.accepted, true)
+serverRuntime.startCourse("server-bounded", boundedCourse, {nowMs: 1000})
+assert.equal(serverRuntime.getState("server-bounded", 1600).courseActive, false)
+assert.equal(serverRuntime.getState("server-bounded", 1600).values.y, 10)

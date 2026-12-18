@@ -1,5 +1,5 @@
 defmodule LushView.ActorLifecycleTest.Template do
-  import LushView.Actor, only: [add: 1, target: 1, rate: 1, base_rate: 1, milliseconds: 1]
+  import LushView.Actor, only: [add: 1, target: 1, flat_rate: 1, base_rate: 1, milliseconds: 1]
   use Phoenix.Component
   import Phoenix.LiveView.Helpers, except: [sigil_L: 2], warn: false
   import LushView, only: [sigil_L: 2]
@@ -11,6 +11,7 @@ defmodule LushView.ActorLifecycleTest do
   use ExUnit.Case, async: true
 
   alias LushView.ActorRuntime
+  import LushView.Actor, only: [add: 1, milliseconds: 1]
   import ExUnit.CaptureLog
 
   defp socket do

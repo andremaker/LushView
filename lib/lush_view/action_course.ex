@@ -3,9 +3,66 @@ defmodule LushView.ActionCourse do
   Describes and samples ordered action courses over numeric attributes and
   dimension-compatible actor vectors.
 
-  Courses contain sequential steps. A step is one action or a group of
-  concurrent actions. Each action supplies two factor entries from distinct
-  categories among rate, amount, and time; the remaining category is derived.
+  ## Action courses
+
+  Courses contain sequential `steps`. A step can be one move or a concurrent
+  group wrapped in `LushView.step/2`. Each move supplies two factors from
+  amount, rate, and time. LushView derives the remaining factor.
+
+      import LushView, only: [step: 2]
+      import LushView.Actor, only: [attr_move: 3, target: 1, milliseconds: 1, base_rate: 1]
+
+      LushView.lush(socket,
+        actors: [
+          circle: [
+            attributes: %{
+              x: %{value: 40, change_rate_base: 180, boundaries: 0..100},
+              opacity: %{value: 1.0, boundaries: {0.0, 1.0}}
+            },
+            initial_course: %{
+              id: "patrol",
+              steps: [
+                attr_move(:x, target(100), milliseconds(2_000)),
+                step([
+                  attr_move(:x, target(40), base_rate(1)),
+                  attr_move(:opacity, target(0.5), milliseconds(800))
+                ], completion: :all)
+              ],
+              repeat: true
+            }
+          ]
+        ]
+      )
+
+  With `repeat: true`, the last step is followed by the first, starting from
+  the attributes' current values. Targets are resolved when each move starts.
+  With `repeat: false`, the course holds its final values.
+
+  Use `completion: :all | :any` to control when a concurrent step advances.
+  Unfinished moves are cancelled when the step advances. The move option
+  `on_boundary: :clamp` keeps the timeline running at the boundary.
+  `:stop_action` ends the move at the exact boundary value when it reaches one.
+  Attributes supply the default policy through their own `:on_boundary` option.
+  An explicit move option overrides the attribute default. The move's duration
+  still applies when it ends before the boundary is reached.
+
+  ## Replacing a course
+
+  `LushView.set_action_course/3` begins the replacement at the actor's current
+  logical values and returns `{:ok, socket}` or `{:error, reason, socket}`.
+
+      case LushView.set_action_course(socket, :circle, %{
+             id: "return",
+             steps: [LushView.Actor.attr_move(:x, LushView.Actor.target(40), LushView.Actor.milliseconds(800))],
+             repeat: false
+           }) do
+        {:ok, socket} -> {:noreply, socket}
+        {:error, reason, socket} -> {:noreply, put_flash(socket, :error, inspect(reason))}
+      end
+
+  The active course is included in actor samples and browser snapshots. The
+  browser executes its steps locally and presents values through
+  `LushView.actor_bindings/2` without waiting for another server sample.
   """
 
   @factor_categories %{
@@ -99,6 +156,11 @@ defmodule LushView.ActionCourse do
     boundaries =
       Map.new(attributes, fn {name, config} -> {name, Map.get(config, :boundaries)} end)
 
+    boundary_policies =
+      attributes
+      |> Enum.filter(fn {_name, config} -> Map.get(config, :on_boundary) == :stop_action end)
+      |> Map.new(fn {name, _config} -> {name, :stop_action} end)
+
     base_rates =
       Map.new(attributes, fn {name, config} -> {name, Map.get(config, :change_rate_base)} end)
 
@@ -106,6 +168,7 @@ defmodule LushView.ActionCourse do
       Map.merge(course, %{
         origin: origin,
         boundaries: boundaries,
+        boundary_policies: boundary_policies,
         base_rates: base_rates,
         started_at: started_at,
         progress: %{
@@ -239,6 +302,7 @@ defmodule LushView.ActionCourse do
       "id" => course.id,
       "started_at" => course.started_at,
       "origin" => string_keys(course.origin),
+      "boundary_policies" => string_keys(Map.get(course, :boundary_policies, %{})),
       "repeat" => course.repeat,
       "steps" => Enum.map(course.steps, &step_json/1)
     }
@@ -489,10 +553,14 @@ defmodule LushView.ActionCourse do
       action_elapsed_before = min(elapsed_before, action.duration_ms)
       action_elapsed_after = min(elapsed_after, action.duration_ms)
       action_elapsed = max(action_elapsed_after - action_elapsed_before, 0)
-      projected = value + action.rate * (action_elapsed / 1000)
+      before_s = action_elapsed_before / 1000
+      after_s = action_elapsed_after / 1000
+      acceleration = Map.get(action, :acceleration, 0)
+      projected = value + action.rate * (action_elapsed / 1000) +
+        0.5 * acceleration * (after_s * after_s - before_s * before_s)
       bounds = Map.get(course.boundaries, attribute)
-      {value, rate} = constrain(projected, action.rate, bounds)
-      rate = if elapsed_after >= action.duration_ms, do: 0, else: rate
+      {value, rate} = constrain(projected, action.rate + acceleration * after_s, bounds)
+      {value, rate} = finish_action(value, rate, action, action_elapsed_after)
 
       {Map.put(next_values, attribute, value), Map.put(rates, attribute, rate)}
     end)
@@ -530,24 +598,34 @@ defmodule LushView.ActionCourse do
 
       duration = Map.get(factors, :milliseconds)
 
-      case derive_factors(amount, rate, duration) do
+      acceleration = Keyword.get(action.options, :acceleration, 0)
+      acceleration = if is_tuple(acceleration), do: elem(acceleration, index), else: acceleration
+
+      case derive_motion_factors(amount, rate, duration, acceleration) do
         {:ok, {amount, rate, duration}} ->
-          boundary_policy = Keyword.get(action.options, :on_boundary, :clamp)
+          boundary_policy = Keyword.get(action.options, :on_boundary,
+            Map.get(Map.get(course, :boundary_policies, %{}), attribute, :clamp))
           bounds = Map.get(course.boundaries, attribute)
 
-          boundary_time =
+          boundary =
             if boundary_policy == :stop_action,
-              do: time_to_boundary(current, rate, bounds)
+              do: motion_boundary(current, rate, acceleration, bounds)
 
-          duration = if is_number(boundary_time), do: min(duration, boundary_time), else: duration
+          {duration, stop_boundary} =
+            case boundary do
+              {time, value} when time <= duration -> {time, value}
+              _ -> {duration, nil}
+            end
 
           resolved_action = %{
             attribute: attribute,
             group: action.attribute,
             amount: amount,
             rate: rate,
+            acceleration: acceleration,
             duration_ms: duration,
             boundary_policy: boundary_policy,
+            stop_boundary: stop_boundary,
             on_zero: Keyword.get(action.options, :on_zero, :skip_step)
           }
 
@@ -565,6 +643,74 @@ defmodule LushView.ActionCourse do
 
   defp factor_component(value, _index) when is_number(value), do: value
   defp factor_component(values, index) when is_list(values), do: Enum.at(values, index)
+
+  defp derive_motion_factors(amount, rate, duration, acceleration) when acceleration == 0,
+    do: derive_factors(amount, rate, duration)
+
+  defp derive_motion_factors(nil, rate, duration, acceleration)
+       when is_number(rate) and is_number(duration) do
+    seconds = duration / 1000
+    amount = rate * seconds + 0.5 * acceleration * seconds * seconds
+    if finite_positive?(duration) and finite?(amount),
+      do: {:ok, {amount, rate, duration}},
+      else: {:error, "invalid accelerated duration or amount"}
+  end
+
+  defp derive_motion_factors(amount, rate, nil, acceleration)
+       when is_number(amount) and is_number(rate) and rate > 0 do
+    initial = if amount < 0, do: -rate, else: rate
+    case motion_time(amount, initial, acceleration) do
+      nil -> {:error, "target is unreachable with the given acceleration"}
+      seconds -> {:ok, {amount, initial, seconds * 1000}}
+    end
+  end
+
+  defp derive_motion_factors(_, _, _, _),
+    do: {:error, "acceleration requires a rate factor"}
+
+  defp motion_time(distance, rate, acceleration) do
+    discriminant = rate * rate + 2 * acceleration * distance
+    if discriminant >= 0 do
+      root = :math.sqrt(discriminant)
+      [(-rate + root) / acceleration, (-rate - root) / acceleration]
+      |> Enum.filter(&(&1 >= 0))
+      |> Enum.min(fn -> nil end)
+    end
+  end
+
+  defp motion_boundary(_value, _rate, _acceleration, nil), do: nil
+
+  defp motion_boundary(value, rate, acceleration, {minimum, maximum} = bounds) when acceleration == 0 do
+    case time_to_boundary(value, rate, bounds) do
+      nil -> nil
+      time -> {time, if(rate > 0, do: maximum, else: minimum)}
+    end
+  end
+
+  defp motion_boundary(value, rate, acceleration, {minimum, maximum}) do
+    [minimum, maximum]
+    |> Enum.map(fn boundary ->
+      if boundary == value and
+           ((boundary == minimum and (rate < 0 or (rate == 0 and acceleration < 0))) or
+              (boundary == maximum and (rate > 0 or (rate == 0 and acceleration > 0)))) do
+        {0, boundary}
+      else
+        discriminant = rate * rate + 2 * acceleration * (boundary - value)
+        if discriminant >= 0 do
+          root = :math.sqrt(discriminant)
+          [(-rate + root) / acceleration, (-rate - root) / acceleration]
+          |> Enum.filter(&(&1 > 0))
+          |> Enum.min(fn -> nil end)
+          |> case do
+            nil -> nil
+            seconds -> {seconds * 1000, boundary}
+          end
+        end
+      end
+    end)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.min_by(&elem(&1, 0), fn -> nil end)
+  end
 
   defp derive_factors(amount, _rate, duration) when not is_nil(amount) and not is_nil(duration) do
     if finite?(amount) and finite_positive?(duration) do
@@ -641,15 +787,24 @@ defmodule LushView.ActionCourse do
       name = action.attribute
       start = Map.fetch!(values, name)
       elapsed = min(elapsed_ms, action.duration_ms)
-      projected = start + action.rate * (elapsed / 1000)
+      seconds = elapsed / 1000
+      acceleration = Map.get(action, :acceleration, 0)
+      projected = start + action.rate * seconds + 0.5 * acceleration * seconds * seconds
       bounds = Map.get(course.boundaries, name)
-      {value, rate} = constrain(projected, action.rate, bounds)
-      rate = if elapsed >= action.duration_ms, do: 0, else: rate
+      {value, rate} = constrain(projected, action.rate + acceleration * seconds, bounds)
+      {value, rate} = finish_action(value, rate, action, elapsed)
       {Map.put(next_values, name, value), Map.put(rates, name, rate)}
     end)
   end
 
-  defp time_to_boundary(_value, _rate, nil), do: nil
+  defp finish_action(_value, _rate, %{stop_boundary: boundary, duration_ms: duration}, elapsed)
+       when not is_nil(boundary) and elapsed >= duration,
+       do: {boundary, 0}
+
+  defp finish_action(value, _rate, %{duration_ms: duration}, elapsed) when elapsed >= duration,
+    do: {value, 0}
+
+  defp finish_action(value, rate, _action, _elapsed), do: {value, rate}
 
   defp time_to_boundary(value, rate, {_minimum, maximum}) when rate > 0,
     do: Kernel.max((maximum - value) / rate * 1000, 0)
@@ -722,6 +877,14 @@ defmodule LushView.ActionCourse do
 
     validate_factors!(factors)
     validate_action_options!(options)
+    if Keyword.has_key?(options, :acceleration) do
+      unless Enum.any?([:rate, :base_rate], &Keyword.has_key?(factors, &1)),
+        do: raise(ArgumentError, "acceleration requires a rate factor")
+      acceleration = Keyword.fetch!(options, :acceleration)
+      if is_tuple(acceleration) and
+           (not vector_action? or tuple_size(acceleration) != length(attribute_names)),
+        do: raise(ArgumentError, "acceleration vector must match the actor vector")
+    end
     validate_factor_shapes!(name, factors, length(attribute_names), vector_action?)
     Enum.each(factors, fn {key, value} -> ensure_factor_finite!(key, value) end)
 
@@ -755,7 +918,12 @@ defmodule LushView.ActionCourse do
   end
 
   defp validate_action_options!(options) do
-    reject_unknown_options!(options, [:on_boundary, :on_zero], "action options")
+    reject_unknown_options!(options, [:on_boundary, :on_zero, :acceleration], "action options")
+    acceleration = Keyword.get(options, :acceleration, 0)
+    valid? = if is_tuple(acceleration),
+      do: tuple_size(acceleration) > 0 and Enum.all?(Tuple.to_list(acceleration), &finite?/1),
+      else: finite?(acceleration)
+    unless valid?, do: raise(ArgumentError, "acceleration must be finite")
     policy = Keyword.get(options, :on_boundary, :clamp)
     zero_policy = Keyword.get(options, :on_zero, :skip_step)
 
@@ -918,7 +1086,10 @@ defmodule LushView.ActionCourse do
       "attribute" => Atom.to_string(action.attribute),
       "attributes" => Enum.map(action.attributes, &Atom.to_string/1),
       "factors" => Map.new(action.factors),
-      "options" => Map.new(action.options)
+      "options" => Map.new(action.options, fn
+        {:acceleration, value} when is_tuple(value) -> {:acceleration, Tuple.to_list(value)}
+        pair -> pair
+      end)
     }
 
   defp zero_rates(values), do: Map.new(values, fn {name, _} -> {name, 0} end)

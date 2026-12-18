@@ -1,4 +1,4 @@
-import {advanceActionCourse, courseProgress, startActionCourse} from "./lush_action_course.js"
+import {advanceActionCourse, boundaryPolicyRecord, courseProgress, startActionCourse} from "./lush_action_course.js"
 
 /** Compare logical values already sampled at the same timestamp. */
 export function compareTemporal(local, remote, vectors) {
@@ -951,6 +951,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       ),
       changeRateBases: config.change_rate_bases ?? config.changeRateBases ?? {},
       boundaries: boundaryRecord(config.boundaries ?? {}),
+      boundaryPolicies: boundaryPolicyRecord(config.boundary_policies ?? {}, config.values ?? config.initialValues),
       vectors: vectorRecord(config.vectors ?? {}, finiteRecord(config.values ?? config.initialValues, "actor config values")),
       controls: controlRecord(config.controls ?? {}, actor, serial),
       contributions: new Map(),
@@ -982,13 +983,16 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       .map(([name, attr]) => [name, attr.change_rate_base]))
     const bounds = Object.fromEntries(attributes.filter(([, attr]) => attr.boundaries != null)
       .map(([name, attr]) => [name, attr.boundaries]))
+    const policies = Object.fromEntries(attributes.filter(([, attr]) => attr.on_boundary != null)
+      .map(([name, attr]) => [name, attr.on_boundary]))
     const vectors = Object.fromEntries(Object.entries(config.vectors ?? {}).map(([name, members]) => [name, [...members]]))
     const serial = allocateClientSerial()
     const runtime = attachActor(actor, {values, changeRates: rates, changeRateBases: bases,
-      boundaries: bounds, vectors, sampledAtMs: nowMs, reconciliation: config.reconciliation, serial})
+      boundaries: bounds, boundary_policies: policies, vectors, sampledAtMs: nowMs, reconciliation: config.reconciliation, serial})
     try {
       if (config.initial_course) {
-        const state = runtime.startCourse(config.initial_course, {nowMs, baseRates: bases, boundaries: bounds})
+        const state = runtime.startCourse({...config.initial_course, boundary_policies: policies},
+          {nowMs, baseRates: bases, boundaries: bounds})
         const entry = actors.get(actor)
         entry.courseId = config.initial_course.id
         entry.courseOrigin = state.courseOrigin
@@ -1129,6 +1133,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
         changeRates: projected.changeRates,
         changeRateBases: snapshot.change_rate_bases ?? {},
         boundaries: snapshot.boundaries ?? {},
+        boundary_policies: snapshot.boundary_policies ?? {},
         vectors: snapshot.vectors ?? {},
         sampledAtMs: clientNowMs,
         reconciliation,
@@ -1184,6 +1189,9 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
         activeEntry.changeRateBases = optionalFiniteRecord(snapshot.change_rate_bases, "change_rate_bases")
       }
       if (snapshot.boundaries !== undefined) activeEntry.boundaries = boundaryRecord(snapshot.boundaries)
+      if (snapshot.boundary_policies !== undefined) {
+        activeEntry.boundaryPolicies = boundaryPolicyRecord(snapshot.boundary_policies, snapshot.values)
+      }
       if (snapshot.control_inputs !== undefined) {
         activeEntry.contributions = contributionRecord(snapshot.control_inputs, activeEntry)
       }
@@ -1252,7 +1260,7 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
   } = {}) {
     const entry = actors.get(actor)
     if (!entry) return {accepted: false, state: null}
-    const state = entry.runtime.startCourse(definition, {
+    const state = entry.runtime.startCourse({...definition, boundary_policies: entry.boundaryPolicies}, {
       nowMs,
       startedAtMs,
       serverMinusClientMs,

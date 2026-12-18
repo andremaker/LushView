@@ -1,5 +1,5 @@
 defmodule LushView.ActorTest do
-  import LushView.Actor, only: [add: 1, target: 1, rate: 1, base_rate: 1, milliseconds: 1]
+  import LushView.Actor, only: [add: 1, target: 1, flat_rate: 1, base_rate: 1, milliseconds: 1]
   use ExUnit.Case, async: true
 
   alias LushView.Actor

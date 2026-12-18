@@ -5,6 +5,10 @@ defmodule LushView.Actor do
   The normalized result uses string actor IDs and atom declaration names. Values
   and optional application options are preserved, while boundaries become
   `{minimum, maximum}` pairs.
+
+  An attribute's `:on_boundary` sets the default action behavior at its limits.
+  It accepts `:clamp` (the default) or `:stop_action`. A move may explicitly
+  override that default with its own `:on_boundary` option.
   """
 
   @reserved_actor :__lush__
@@ -13,15 +17,36 @@ defmodule LushView.Actor do
   alias LushView.ActionCourse
 
   @doc """
-  Builds an attribute or vector transition from two positional factors.
+  Builds a move for an attribute or vector from two positional factors.
 
-  Options may follow the two factors as a fourth argument.
+  Supply two distinct categories from amount (`add/1` or `target/1`),
+  rate (`flat_rate/1,2` or `base_rate/1,2`), and time (`milliseconds/1`).
+  The remaining factor is derived. Move options may follow as a fourth argument.
+
+      attr_move(:opacity, target(0), milliseconds(500))
+      attr_move(:y, flat_rate(12, acceleration: -32), milliseconds(750))
   """
-  def attr_move(attribute, {_, _} = first, {_, _} = second),
+  def attr_move(attribute, first, second),
     do: attr_move(attribute, first, second, [])
 
-  def attr_move(attribute, {_, _} = first, {_, _} = second, options),
-    do: ActionCourse.attr_move(attribute, first, second, options)
+  def attr_move(attribute, first, second, options) when is_list(options) do
+    {first, first_options} = unpack_factor(first)
+    {second, second_options} = unpack_factor(second)
+    acceleration = first_options ++ second_options
+
+    if Keyword.has_key?(options, :acceleration) or length(acceleration) > 1,
+      do: raise(ArgumentError, "acceleration must be supplied on one rate factor")
+
+    ActionCourse.attr_move(attribute, first, second, options ++ acceleration)
+  end
+
+  defp unpack_factor({key, value}), do: {{key, value}, []}
+
+  defp unpack_factor({key, value, [acceleration: acceleration]})
+       when key in [:rate, :base_rate],
+       do: {{key, value}, [acceleration: acceleration]}
+
+  defp unpack_factor(_), do: raise(ArgumentError, "expected a factor")
 
   @doc "Declares a relative numerical amount."
   def add(value), do: numerical_factor!(:add, value)
@@ -29,11 +54,37 @@ defmodule LushView.Actor do
   @doc "Declares an absolute target value."
   def target(value), do: numerical_factor!(:target, value)
 
-  @doc "Declares a numerical rate per second."
-  def rate(value), do: numerical_factor!(:rate, value)
+  @doc """
+  Declares a numerical rate per second.
 
-  @doc "Declares a multiplier of the attribute's base rate."
-  def base_rate(value), do: numerical_factor!(:base_rate, value)
+  The optional `:acceleration` is a signed, absolute change in attribute units
+  per second squared. When an amount and a rate are supplied, the move uses
+  the earliest nonnegative time at which the amount is reached. An unreachable
+  amount is invalid.
+  """
+  def flat_rate(value, options \\ []), do: rate_factor!(:rate, value, options)
+
+  @doc """
+  Declares a multiplier of the attribute's `:change_rate_base`.
+
+  The optional `:acceleration` uses absolute attribute units per second squared
+  and does not scale with the base rate.
+  """
+  def base_rate(value, options \\ []), do: rate_factor!(:base_rate, value, options)
+
+  defp rate_factor!(key, value, options) do
+    unless Keyword.keyword?(options) and Keyword.keys(options) in [[], [:acceleration]],
+      do: raise(ArgumentError, "rate options must contain only :acceleration")
+
+    factor = numerical_factor!(key, value)
+
+    case Keyword.fetch(options, :acceleration) do
+      :error -> factor
+      {:ok, acceleration} ->
+        numerical_factor!(:acceleration, acceleration)
+        {key, value, [acceleration: acceleration]}
+    end
+  end
 
   @doc "Declares a positive duration in milliseconds."
   def milliseconds(value) do
@@ -183,6 +234,8 @@ defmodule LushView.Actor do
 
       validate_optional_rate!(Map.get(definition, :change_rate), "#{path}.change_rate")
       boundaries = normalize_boundaries!(Map.get(definition, :boundaries), "#{path}.boundaries")
+      unless Map.get(definition, :on_boundary, :clamp) in [:clamp, :stop_action],
+        do: fail!("#{path}.on_boundary", "must be :clamp or :stop_action")
 
       definition =
         definition

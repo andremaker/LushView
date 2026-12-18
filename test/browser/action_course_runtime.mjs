@@ -422,4 +422,71 @@ assert.throws(() => runtime(course([
   }, "any completion applies to whole vector actions rather than individual dimensions")
 }
 
+for (const factor of [{rate: 12}, {base_rate: 1}]) {
+  let cursor = runtime(course([action("y", {...factor, milliseconds: 750}, {acceleration: -32})],
+    {origin: {y: 0}}), {baseRates: {y: 12}})
+  let values = {y: 0}
+  for (const [elapsed, expectedY, expectedRate] of [[250, 2, 4], [250, 2, -4], [250, 0, 0]]) {
+    const result = advance(cursor, values, elapsed)
+    assert.ok(Math.abs(result.values.y - expectedY) < 1e-9)
+    assert.ok(Math.abs(result.changeRates.y - expectedRate) < 1e-9)
+    cursor = result.cursor
+    values = result.values
+  }
+}
+
+{
+  const cursor = runtime(course([action("y", {target: 2, rate: 12}, {acceleration: -32})],
+    {origin: {y: 0}}))
+  const result = advance(cursor, {y: 0}, 250)
+  assert.ok(Math.abs(result.values.y - 2) < 1e-9)
+  assert.equal(result.completed, true)
+}
+
+for (const [start, rate, acceleration, boundary] of [[0, 48, -96, 0], [100, -48, 96, 100]]) {
+  let cursor = runtime(course([action("y", {rate, milliseconds: 1500},
+    {acceleration, on_boundary: "stop_action"})], {origin: {y: start}}), {boundaries: {y: [0, 100]}})
+  let values = {y: start}
+  let sample
+  for (let tick = 0; tick < 100; tick++) {
+    sample = advance(cursor, values, 17)
+    cursor = sample.cursor
+    values = sample.values
+  }
+  assert.equal(sample.completed, true)
+  assert.equal(values.y, boundary, "a boundary stop records the exact boundary")
+  assert.equal(sample.changeRates.y, 0)
+}
+
+{
+  const cursor = runtime(course([action("y", {rate: 2, milliseconds: 500},
+    {on_boundary: "stop_action"})], {origin: {y: 0}}), {boundaries: {y: [0, 10]}})
+  const sample = advance(cursor, {y: 0}, 500)
+  assert.equal(sample.completed, true)
+  assert.equal(sample.values.y, 1, "a duration stop does not snap to a boundary")
+}
+
+{
+  const definition = {...course([action("y", {rate: 20, milliseconds: 1000})], {origin: {y: 0}}),
+    boundary_policies: {y: "stop_action"}}
+  const sample = advance(runtime(definition, {boundaries: {y: [0, 10]}}), {y: 0}, 750)
+  assert.equal(sample.completed, true)
+  assert.equal(sample.values.y, 10)
+  const override = {...definition, steps: [{completion: "all", actions: [
+    action("y", {rate: 20, milliseconds: 1000}, {on_boundary: "clamp"}),
+  ]}]}
+  assert.equal(advance(runtime(override, {boundaries: {y: [0, 10]}}), {y: 0}, 750).completed, false)
+  assert.throws(() => runtime({...definition, boundary_policies: {y: "invalid"}}), TypeError)
+}
+
+{
+  const definition = {...course([vectorAction("position", ["x", "y"],
+    {rate: [20, 20], milliseconds: 1000})], {origin: {x: 0, y: 0}}),
+    boundary_policies: {y: "stop_action"}}
+  const sample = advance(runtime(definition, {boundaries: {x: [0, 100], y: [0, 10]}}), {x: 0, y: 0}, 750)
+  assert.deepEqual(sample.values, {x: 15, y: 10})
+  assert.deepEqual(sample.changeRates, {x: 20, y: 0})
+  assert.equal(sample.completed, false)
+}
+
 console.log("Action course runtime tests passed")

@@ -1,5 +1,5 @@
 defmodule LushView.ActorRuntime do
-  import LushView.Actor, only: [add: 1, target: 1, rate: 1, base_rate: 1, milliseconds: 1]
+  import LushView.Actor, only: [add: 1, target: 1, flat_rate: 1, base_rate: 1, milliseconds: 1]
   @moduledoc """
   Initializes and advances actor attributes independently of their renderer.
 
@@ -682,6 +682,7 @@ defmodule LushView.ActorRuntime do
            uncontrolled_change_rate: Map.get(definition, :change_rate) || 0,
            change_rate_base: Map.get(definition, :change_rate_base),
            boundaries: Map.get(definition, :boundaries),
+           on_boundary: Map.get(definition, :on_boundary, :clamp),
            sampled_at: sampled_at
          }}
       end)
@@ -2374,6 +2375,10 @@ defmodule LushView.ActorRuntime do
         |> Map.new(fn {name, state} ->
           {Atom.to_string(name), Tuple.to_list(state.boundaries)}
         end),
+      boundary_policies:
+        actor_state.attributes
+        |> Enum.filter(fn {_name, state} -> Map.get(state, :on_boundary) == :stop_action end)
+        |> Map.new(fn {name, state} -> {Atom.to_string(name), state.on_boundary} end),
       vectors:
         Map.new(actor_state.vectors, fn {name, members} ->
           {Atom.to_string(name), Enum.map(members, &Atom.to_string/1)}
