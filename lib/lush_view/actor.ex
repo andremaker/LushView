@@ -12,6 +12,49 @@ defmodule LushView.Actor do
 
   alias LushView.ActionCourse
 
+  @doc """
+  Builds an attribute or vector transition from two positional factors.
+
+  Options may follow the two factors as a fourth argument.
+  """
+  def attr_move(attribute, {_, _} = first, {_, _} = second),
+    do: attr_move(attribute, first, second, [])
+
+  def attr_move(attribute, {_, _} = first, {_, _} = second, options),
+    do: ActionCourse.attr_move(attribute, first, second, options)
+
+  @doc "Declares a relative numerical amount."
+  def add(value), do: numerical_factor!(:add, value)
+
+  @doc "Declares an absolute target value."
+  def target(value), do: numerical_factor!(:target, value)
+
+  @doc "Declares a numerical rate per second."
+  def rate(value), do: numerical_factor!(:rate, value)
+
+  @doc "Declares a multiplier of the attribute's base rate."
+  def base_rate(value), do: numerical_factor!(:base_rate, value)
+
+  @doc "Declares a positive duration in milliseconds."
+  def milliseconds(value) do
+    unless finite_number?(value) and value > 0,
+      do: raise(ArgumentError, "milliseconds must be a positive finite number")
+
+    {:milliseconds, value}
+  end
+
+  defp numerical_factor!(key, value) do
+    valid? =
+      if is_tuple(value) do
+        tuple_size(value) > 0 and Enum.all?(Tuple.to_list(value), &finite_number?/1)
+      else
+        finite_number?(value)
+      end
+
+    unless valid?, do: raise(ArgumentError, "#{key} must be a finite number or tuple of numbers")
+    {key, value}
+  end
+
   @doc "Validates actor/control declarations and returns normalized maps."
   def validate!(options) when is_list(options) do
     options = keyword_options!(options, "configuration")

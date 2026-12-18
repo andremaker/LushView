@@ -257,8 +257,8 @@ defmodule MyAppWeb.SceneLive do
            initial_course: %{
              id: "across-and-back",
              steps: [
-               LushView.action(:x, [target: 360, milliseconds: 1_500]),
-               LushView.action(:x, [target: 40, milliseconds: 1_500])
+               LushView.Actor.attr_move(:x, target(360), milliseconds(1_500)),
+               LushView.Actor.attr_move(:x, target(40), milliseconds(1_500))
              ],
              repeat: true
            }
@@ -363,7 +363,19 @@ removed from the interface when its Lush hook is destroyed.
 ## Action courses
 
 An action course contains sequential `steps`. A step can be one action or a
-concurrent group wrapped in `step/2`. Every action supplies exactly two factor
+concurrent group wrapped in `step/2`.
+
+Factor constructors are available from `LushView.Actor`. Import them to
+declare transitions with positional factors.
+
+```elixir
+import LushView.Actor, only: [attr_move: 3, target: 1, milliseconds: 1]
+
+attr_move(:opacity, target(0), milliseconds(500))
+```
+
+The optional fourth argument contains transition options.
+ Every action supplies exactly two factor
 entries from distinct categories—amount, rate, and time—and Lush derives the
 third category. Amount can be an addition or target, rate can be fixed or a
 multiplier of the attribute's `change_rate_base`, and time is expressed in

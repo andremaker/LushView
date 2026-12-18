@@ -122,10 +122,6 @@ defmodule LushView do
   def set_action_course(socket, actor_name, definition, now_ms),
     do: ActorRuntime.set_action_course(socket, actor_name, definition, now_ms)
 
-  @doc "Builds a single action from exactly two factor keywords."
-  def action(attribute, factors, options \\ []),
-    do: LushView.ActionCourse.action(attribute, factors, options)
-
   @doc "Builds a step containing concurrent action descriptors."
   def step(actions, options \\ []),
     do: LushView.ActionCourse.step(actions, options)

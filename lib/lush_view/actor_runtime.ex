@@ -1,4 +1,5 @@
 defmodule LushView.ActorRuntime do
+  import LushView.Actor, only: [add: 1, target: 1, rate: 1, base_rate: 1, milliseconds: 1]
   @moduledoc """
   Initializes and advances actor attributes independently of their renderer.
 
@@ -489,7 +490,7 @@ defmodule LushView.ActorRuntime do
                 else
                   multiplier = abs(delta) / distance
                   target = Map.fetch!(targets, attribute)
-                  [ActionCourse.action(attribute, target: target, base_rate: multiplier)]
+                  [LushView.Actor.attr_move(attribute, target(target), base_rate(multiplier))]
                 end
               end)
 

@@ -1,4 +1,5 @@
 defmodule LushView.TemporalReconciliationTest do
+  import LushView.Actor, only: [add: 1, target: 1, rate: 1, base_rate: 1, milliseconds: 1]
   use ExUnit.Case, async: true
   alias LushView.ActorRuntime
 
@@ -147,7 +148,7 @@ defmodule LushView.TemporalReconciliationTest do
                %{
                  id: "course",
                  repeat: false,
-                 steps: [LushView.action(:x, add: 10, milliseconds: 1000)]
+                 steps: [LushView.Actor.attr_move(:x, add(10), milliseconds(1000))]
                },
                0
              )

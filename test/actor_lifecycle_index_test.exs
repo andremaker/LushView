@@ -1,4 +1,5 @@
 defmodule LushView.ActorLifecycleIndexTest do
+  import LushView.Actor, only: [add: 1, target: 1, rate: 1, base_rate: 1, milliseconds: 1]
   use ExUnit.Case, async: true
 
   alias LushView.ActorRuntime
@@ -12,7 +13,7 @@ defmodule LushView.ActorLifecycleIndexTest do
     course = %{
       id: "move",
       repeat: false,
-      steps: [LushView.action(:x, add: 10, milliseconds: 1000)]
+      steps: [LushView.Actor.attr_move(:x, add(10), milliseconds(1000))]
     }
 
     LushView.lush(
@@ -113,7 +114,7 @@ defmodule LushView.ActorLifecycleIndexTest do
         %{
           id: "move",
           repeat: false,
-          steps: [LushView.action(:x, add: 10, milliseconds: 1000)]
+          steps: [LushView.Actor.attr_move(:x, add(10), milliseconds(1000))]
         },
         now
       )

@@ -1,4 +1,5 @@
 defmodule LushView.ActorLifecycleTest.Template do
+  import LushView.Actor, only: [add: 1, target: 1, rate: 1, base_rate: 1, milliseconds: 1]
   use Phoenix.Component
   import Phoenix.LiveView.Helpers, except: [sigil_L: 2], warn: false
   import LushView, only: [sigil_L: 2]
@@ -99,7 +100,7 @@ defmodule LushView.ActorLifecycleTest do
     course = %{
       id: "move",
       repeat: true,
-      steps: [LushView.action(:x, add: 10, milliseconds: 1000)]
+      steps: [LushView.Actor.attr_move(:x, add(10), milliseconds(1000))]
     }
 
     assert {:ok, socket} = LushView.set_action_course(socket, "pilot", course, now)
@@ -200,7 +201,7 @@ defmodule LushView.ActorLifecycleTest do
     course = %{
       id: "move",
       repeat: false,
-      steps: [LushView.action(:x, add: 10, milliseconds: 1000)]
+      steps: [LushView.Actor.attr_move(:x, add(10), milliseconds(1000))]
     }
 
     socket =
@@ -266,7 +267,7 @@ defmodule LushView.ActorLifecycleTest do
             initial_course: %{
               id: "move",
               repeat: true,
-              steps: [LushView.action(:x, add: 10, milliseconds: 1000)]
+              steps: [LushView.Actor.attr_move(:x, add(10), milliseconds(1000))]
             }
           ]
         ]
@@ -344,7 +345,7 @@ defmodule LushView.ActorLifecycleTest do
                %{
                  id: "rise",
                  repeat: false,
-                 steps: [LushView.action(:x, add: 5, milliseconds: 100)]
+                 steps: [LushView.Actor.attr_move(:x, add(5), milliseconds(100))]
                },
                now
              )
@@ -370,7 +371,7 @@ defmodule LushView.ActorLifecycleTest do
     course = %{
       id: "move",
       repeat: false,
-      steps: [LushView.action(:x, add: 10, milliseconds: 1000)]
+      steps: [LushView.Actor.attr_move(:x, add(10), milliseconds(1000))]
     }
 
     socket =

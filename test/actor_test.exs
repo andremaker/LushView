@@ -1,4 +1,5 @@
 defmodule LushView.ActorTest do
+  import LushView.Actor, only: [add: 1, target: 1, rate: 1, base_rate: 1, milliseconds: 1]
   use ExUnit.Case, async: true
 
   alias LushView.Actor
@@ -88,8 +89,8 @@ defmodule LushView.ActorTest do
             initial_course: %{
               id: "patrol",
               steps: [
-                LushView.action(:x, add: 10, milliseconds: 100),
-                LushView.action(:x, add: -10, milliseconds: 100)
+                LushView.Actor.attr_move(:x, add(10), milliseconds(100)),
+                LushView.Actor.attr_move(:x, add(-10), milliseconds(100))
               ],
               repeat: true
             },
@@ -326,13 +327,13 @@ defmodule LushView.ActorTest do
     first = %{
       id: "first",
       repeat: false,
-      steps: [LushView.action(:x, target: 40, milliseconds: 100)]
+      steps: [LushView.Actor.attr_move(:x, target(40), milliseconds(100))]
     }
 
     second = %{
       id: "second",
       repeat: false,
-      steps: [LushView.action(:y, target: 20, milliseconds: 100)]
+      steps: [LushView.Actor.attr_move(:y, target(20), milliseconds(100))]
     }
 
     config =
@@ -367,7 +368,7 @@ defmodule LushView.ActorTest do
     valid_course = %{
       id: "first",
       repeat: false,
-      steps: [LushView.action(:x, add: 1, milliseconds: 100)]
+      steps: [LushView.Actor.attr_move(:x, add(1), milliseconds(100))]
     }
 
     assert_raise ArgumentError, ~r/courses.*nonempty list/, fn ->
@@ -596,7 +597,7 @@ defmodule LushView.ActorTest do
                          attributes: attributes,
                          initial_course: %{
                            id: "bad",
-                           steps: [LushView.action(:z, add: 1, milliseconds: 100)]
+                           steps: [LushView.Actor.attr_move(:z, add(1), milliseconds(100))]
                          }
                        ]
                      ]
@@ -609,7 +610,7 @@ defmodule LushView.ActorTest do
                  attributes: attributes,
                  initial_course: %{
                    id: "open",
-                   steps: [LushView.action(:x, target: 10, milliseconds: 100)]
+                   steps: [LushView.Actor.attr_move(:x, target(10), milliseconds(100))]
                  }
                ]
              ]

@@ -1,29 +1,45 @@
 defmodule LushView.ActionCourseDslTest do
+  import LushView.Actor, only: [add: 1, target: 1, rate: 1, base_rate: 1, milliseconds: 1]
   use ExUnit.Case, async: true
 
   alias LushView.ActionCourse
   alias LushView.ActorRuntime
 
+  test "factor functions build transitions and validate numerical values" do
+    import LushView.Actor, only: [attr_move: 3, attr_move: 4, target: 1, milliseconds: 1, rate: 1, add: 1, base_rate: 1]
+
+    assert attr_move(:opacity, target(0), milliseconds(500)) ==
+             LushView.Actor.attr_move(:opacity, target(0), milliseconds(500))
+
+    assert attr_move(:x, add(5), rate(2), on_boundary: :stop_action).options ==
+             [on_boundary: :stop_action]
+
+    assert base_rate(0.5) == {:base_rate, 0.5}
+    assert target({1, 2, 3}) == {:target, {1, 2, 3}}
+    assert_raise ArgumentError, fn -> target(:invalid) end
+    assert_raise ArgumentError, fn -> milliseconds(0) end
+    assert_raise ArgumentError, fn -> rate({1, :invalid}) end
+    assert_raise ArgumentError, fn -> attr_move(:x, target(1), add(2)) end
+  end
+
   test "actions require exactly two distinct rate, amount, and time factors" do
-    assert ActionCourse.action(:height, add: 40, milliseconds: 500) == %{
+    assert LushView.Actor.attr_move(:height, add(40), milliseconds(500)) == %{
              __lush_action__: true,
              attribute: :height,
              factors: [add: 40, milliseconds: 500],
              options: []
            }
 
-    assert_raise ArgumentError, "an action requires exactly two factor entries", fn ->
-      ActionCourse.action(:height, add: 40)
-    end
+    refute function_exported?(LushView.Actor, :attr_move, 2)
 
     assert_raise ArgumentError, "an action must specify two different factor categories", fn ->
-      ActionCourse.action(:height, add: 40, target: 100)
+      LushView.Actor.attr_move(:height, add(40), target(100))
     end
   end
 
   test "steps accept one action or a concurrent action group with completion options" do
-    first = ActionCourse.action(:height, add: 40, milliseconds: 500)
-    second = ActionCourse.action(:opacity, target: 0.5, milliseconds: 300)
+    first = LushView.Actor.attr_move(:height, add(40), milliseconds(500))
+    second = LushView.Actor.attr_move(:opacity, target(0.5), milliseconds(300))
 
     assert ActionCourse.step([first, second], completion: :any) == %{
              __lush_step__: true,
@@ -33,7 +49,7 @@ defmodule LushView.ActionCourseDslTest do
   end
 
   test "initial action courses use sequential steps and don't require a closed loop" do
-    action = ActionCourse.action(:x, add: 10, milliseconds: 100)
+    action = LushView.Actor.attr_move(:x, add(10), milliseconds(100))
 
     socket =
       LushView.lush(
@@ -58,7 +74,7 @@ defmodule LushView.ActionCourseDslTest do
       ActionCourse.start_course(
         %{
           id: "incremental",
-          steps: [ActionCourse.action(:x, add: 10, milliseconds: 1_000)],
+          steps: [LushView.Actor.attr_move(:x, add(10), milliseconds(1_000))],
           repeat: true
         },
         attributes,
@@ -89,7 +105,7 @@ defmodule LushView.ActionCourseDslTest do
             attributes: %{x: %{value: 5}},
             initial_course: %{
               id: "zero-duration",
-              steps: [ActionCourse.action(:x, add: 0, rate: 10)],
+              steps: [LushView.Actor.attr_move(:x, add(0), rate(10))],
               repeat: true
             }
           ]
@@ -110,8 +126,8 @@ defmodule LushView.ActionCourseDslTest do
   test "concurrent actions progress together and respect each attribute boundary" do
     actions =
       ActionCourse.step([
-        ActionCourse.action(:x, add: 20, milliseconds: 100),
-        ActionCourse.action(:opacity, target: 0.5, milliseconds: 200)
+        LushView.Actor.attr_move(:x, add(20), milliseconds(100)),
+        LushView.Actor.attr_move(:opacity, target(0.5), milliseconds(200))
       ])
 
     socket =
@@ -141,12 +157,12 @@ defmodule LushView.ActionCourseDslTest do
       steps: [
         ActionCourse.step(
           [
-            ActionCourse.action(:x, add: 10, milliseconds: 100),
-            ActionCourse.action(:opacity, add: -1, milliseconds: 200)
+            LushView.Actor.attr_move(:x, add(10), milliseconds(100)),
+            LushView.Actor.attr_move(:opacity, add(-1), milliseconds(200))
           ],
           completion: :any
         ),
-        ActionCourse.action(:x, add: 10, milliseconds: 100)
+        LushView.Actor.attr_move(:x, add(10), milliseconds(100))
       ],
       repeat: false
     }
@@ -170,14 +186,14 @@ defmodule LushView.ActionCourseDslTest do
     stop_course = %{
       id: "stop-at-wall",
       steps: [
-        ActionCourse.action(:x, [add: 20, milliseconds: 100], on_boundary: :stop_action)
+        LushView.Actor.attr_move(:x, add(20), milliseconds(100), [on_boundary: :stop_action])
       ],
       repeat: false
     }
 
     clamp_course = %{
       id: "clamp-at-wall",
-      steps: [ActionCourse.action(:x, add: 20, milliseconds: 100)],
+      steps: [LushView.Actor.attr_move(:x, add(20), milliseconds(100))],
       repeat: false
     }
 
@@ -198,7 +214,7 @@ defmodule LushView.ActionCourseDslTest do
 
     definition = %{
       id: "half-rate",
-      steps: [ActionCourse.action(:x, base_rate: 0.5, milliseconds: 100)],
+      steps: [LushView.Actor.attr_move(:x, base_rate(0.5), milliseconds(100))],
       repeat: false
     }
 
@@ -213,7 +229,7 @@ defmodule LushView.ActionCourseDslTest do
 
     definition = %{
       id: "demo-forward",
-      steps: [ActionCourse.action(:x, target: 360, base_rate: 1)]
+      steps: [LushView.Actor.attr_move(:x, target(360), base_rate(1))]
     }
 
     assert {:ok, course} = ActionCourse.start_course(definition, attributes, 0)
@@ -227,7 +243,7 @@ defmodule LushView.ActionCourseDslTest do
 
     reverse_definition = %{
       id: "reverse",
-      steps: [ActionCourse.action(:x, target: 0, base_rate: 1)],
+      steps: [LushView.Actor.attr_move(:x, target(0), base_rate(1))],
       repeat: false
     }
 
@@ -240,7 +256,7 @@ defmodule LushView.ActionCourseDslTest do
 
     {:ok, replacement} =
       ActionCourse.start_course(
-        %{id: "forward", steps: [ActionCourse.action(:x, target: 100, base_rate: 1)]},
+        %{id: "forward", steps: [LushView.Actor.attr_move(:x, target(100), base_rate(1))]},
         replacement_attributes,
         1_000
       )
@@ -255,7 +271,7 @@ defmodule LushView.ActionCourseDslTest do
 
     definition = %{
       id: "signed-rate",
-      steps: [ActionCourse.action(:x, rate: -4, milliseconds: 1_000)]
+      steps: [LushView.Actor.attr_move(:x, rate(-4), milliseconds(1_000))]
     }
 
     {:ok, course} = ActionCourse.start_course(definition, attributes, 0)
@@ -289,10 +305,10 @@ defmodule LushView.ActionCourseDslTest do
       repeat: false,
       steps: [
         ActionCourse.step([
-          ActionCourse.action(:position, add: {40, -20}, milliseconds: 500),
-          ActionCourse.action(:offset, rate: {10, -20}, milliseconds: 1_000),
-          ActionCourse.action(:goal, target: {20, -10}, rate: {10, 5}),
-          ActionCourse.action(:scaled, base_rate: {0.5, 0.25}, milliseconds: 1_000)
+          LushView.Actor.attr_move(:position, add({40, -20}), milliseconds(500)),
+          LushView.Actor.attr_move(:offset, rate({10, -20}), milliseconds(1_000)),
+          LushView.Actor.attr_move(:goal, target({20, -10}), rate({10, 5})),
+          LushView.Actor.attr_move(:scaled, base_rate({0.5, 0.25}), milliseconds(1_000))
         ])
       ]
     }
@@ -341,7 +357,7 @@ defmodule LushView.ActionCourseDslTest do
     definition = %{
       id: "vector-derived-times",
       repeat: false,
-      steps: [ActionCourse.action(:position, add: {10, 20}, rate: {10, 5})]
+      steps: [LushView.Actor.attr_move(:position, add({10, 20}), rate({10, 5}))]
     }
 
     assert {:ok, course} = ActionCourse.start_course(definition, attributes, 0, vectors)
@@ -362,7 +378,7 @@ defmodule LushView.ActionCourseDslTest do
 
     definition = %{
       id: "wrong-vector-dimensions",
-      steps: [ActionCourse.action(:position, add: {10}, milliseconds: 500)]
+      steps: [LushView.Actor.attr_move(:position, add({10}), milliseconds(500))]
     }
 
     assert {:error, "add vector for :position must be a tuple with 2 dimensions"} =
@@ -370,7 +386,7 @@ defmodule LushView.ActionCourseDslTest do
 
     list_definition = %{
       id: "list-vector-factor",
-      steps: [ActionCourse.action(:position, add: [10, 20], milliseconds: 500)]
+      steps: [LushView.Actor.attr_move(:position, add([10, 20]), milliseconds(500))]
     }
 
     assert {:error, "add vector for :position must be a tuple with 2 dimensions"} =
@@ -387,8 +403,8 @@ defmodule LushView.ActionCourseDslTest do
       steps: [
         ActionCourse.step(
           [
-            ActionCourse.action(:position, add: {10, 20}, rate: {10, 10}),
-            ActionCourse.action(:z, add: 15, milliseconds: 1_500)
+            LushView.Actor.attr_move(:position, add({10, 20}), rate({10, 10})),
+            LushView.Actor.attr_move(:z, add(15), milliseconds(1_500))
           ],
           completion: :any
         )
@@ -407,7 +423,7 @@ defmodule LushView.ActionCourseDslTest do
 
     definition = %{
       id: "negative-amount",
-      steps: [ActionCourse.action(:x, add: -10, milliseconds: 1_000)]
+      steps: [LushView.Actor.attr_move(:x, add(-10), milliseconds(1_000))]
     }
 
     {:ok, course} = ActionCourse.start_course(definition, attributes, 0)
@@ -419,7 +435,7 @@ defmodule LushView.ActionCourseDslTest do
 
   test "starting a course rejects a nonpositive rate magnitude without raising" do
     attributes = %{x: %{value: 100, change_rate_base: 20}}
-    definition = %{id: "invalid", steps: [ActionCourse.action(:x, target: 0, rate: 0)]}
+    definition = %{id: "invalid", steps: [LushView.Actor.attr_move(:x, target(0), rate(0))]}
 
     assert {:error, reason} = ActionCourse.start_course(definition, attributes, 0)
     assert reason =~ "rate magnitude must be finite and positive"
@@ -432,8 +448,8 @@ defmodule LushView.ActionCourseDslTest do
       definition = %{
         id: "invalid-later-#{rate_key}-#{magnitude}",
         steps: [
-          ActionCourse.action(:x, add: 10, milliseconds: 100),
-          ActionCourse.action(:x, [{:target, 20}, {rate_key, magnitude}])
+          LushView.Actor.attr_move(:x, add(10), milliseconds(100)),
+          LushView.Actor.attr_move(:x, [{:target, 20}, {rate_key, magnitude}])
         ],
         repeat: false
       }
@@ -449,8 +465,8 @@ defmodule LushView.ActionCourseDslTest do
     definition = %{
       id: "dynamic-target-overflow",
       steps: [
-        ActionCourse.action(:x, add: -1.0e308, milliseconds: 1_000),
-        ActionCourse.action(:x, target: 1.0e308, rate: 1.0e100)
+        LushView.Actor.attr_move(:x, add(-1.0e308), milliseconds(1_000)),
+        LushView.Actor.attr_move(:x, target(1.0e308), rate(1.0e100))
       ],
       repeat: false
     }
@@ -477,8 +493,8 @@ defmodule LushView.ActionCourseDslTest do
     definition = %{
       id: "skip-zero",
       steps: [
-        ActionCourse.action(:x, add: 0, rate: 10),
-        ActionCourse.action(:x, add: 10, milliseconds: 1_000)
+        LushView.Actor.attr_move(:x, add(0), rate(10)),
+        LushView.Actor.attr_move(:x, add(10), milliseconds(1_000))
       ],
       repeat: false
     }
@@ -497,8 +513,8 @@ defmodule LushView.ActionCourseDslTest do
     definition = %{
       id: "end-zero",
       steps: [
-        ActionCourse.action(:x, [add: 0, rate: 10], on_zero: :end_course),
-        ActionCourse.action(:x, add: 10, milliseconds: 1_000)
+        LushView.Actor.attr_move(:x, add(0), rate(10), [on_zero: :end_course]),
+        LushView.Actor.attr_move(:x, add(10), milliseconds(1_000))
       ],
       repeat: false
     }
@@ -518,10 +534,10 @@ defmodule LushView.ActionCourseDslTest do
       id: "skip-concurrent-zero",
       steps: [
         ActionCourse.step([
-          ActionCourse.action(:x, add: 0, rate: 10),
-          ActionCourse.action(:y, add: 10, milliseconds: 1_000)
+          LushView.Actor.attr_move(:x, add(0), rate(10)),
+          LushView.Actor.attr_move(:y, add(10), milliseconds(1_000))
         ]),
-        ActionCourse.action(:y, add: 10, milliseconds: 1_000)
+        LushView.Actor.attr_move(:y, add(10), milliseconds(1_000))
       ],
       repeat: false
     }
@@ -537,11 +553,11 @@ defmodule LushView.ActionCourseDslTest do
       id: "end-concurrent-zero",
       steps: [
         ActionCourse.step([
-          ActionCourse.action(:x, [add: 0, rate: 10], on_zero: :skip_step),
-          ActionCourse.action(:y, [add: 0, rate: 10], on_zero: :end_course),
-          ActionCourse.action(:z, add: 10, milliseconds: 1_000)
+          LushView.Actor.attr_move(:x, add(0), rate(10), [on_zero: :skip_step]),
+          LushView.Actor.attr_move(:y, add(0), rate(10), [on_zero: :end_course]),
+          LushView.Actor.attr_move(:z, add(10), milliseconds(1_000))
         ]),
-        ActionCourse.action(:z, add: 10, milliseconds: 1_000)
+        LushView.Actor.attr_move(:z, add(10), milliseconds(1_000))
       ],
       repeat: false
     }
@@ -558,8 +574,8 @@ defmodule LushView.ActionCourseDslTest do
     attributes = %{x: %{value: 5}}
 
     for action <- [
-          ActionCourse.action(:x, [add: 0, milliseconds: 350], on_zero: :end_course),
-          ActionCourse.action(:x, [rate: 0, milliseconds: 350], on_zero: :end_course)
+          LushView.Actor.attr_move(:x, add(0), milliseconds(350), [on_zero: :end_course]),
+          LushView.Actor.attr_move(:x, rate(0), milliseconds(350), [on_zero: :end_course])
         ] do
       {:ok, course} =
         ActionCourse.start_course(%{id: "timed-noop", steps: [action]}, attributes, 0)
@@ -570,7 +586,7 @@ defmodule LushView.ActionCourseDslTest do
     end
 
     assert_raise ArgumentError, "on_zero must be :skip_step or :end_course", fn ->
-      ActionCourse.action(:x, [add: 0, rate: 10], on_zero: :ignore)
+      LushView.Actor.attr_move(:x, add(0), rate(10), [on_zero: :ignore])
     end
   end
 

@@ -16,17 +16,10 @@ defmodule LushView.ActionCourse do
     milliseconds: :time
   }
 
-  @doc "Builds one declarative action from an attribute or vector and two factor keywords."
-  def action(attribute, factors, options \\ [])
-
-  def action(attribute, factors, options)
-      when is_atom(attribute) and is_list(factors) and is_list(options) do
-    unless Keyword.keyword?(factors),
-      do: raise(ArgumentError, "action factors must be a keyword list")
-
-    unless Keyword.keyword?(options),
-      do: raise(ArgumentError, "action options must be a keyword list")
-
+  @doc false
+  def attr_move(attribute, {_, _} = first, {_, _} = second, options)
+      when is_atom(attribute) and is_list(options) do
+    factors = [first, second]
     validate_factors!(factors)
     reject_duplicate_keys!(options, "action options")
     validate_action_options!(options)
@@ -39,8 +32,8 @@ defmodule LushView.ActionCourse do
     }
   end
 
-  def action(_attribute, _factors, _options),
-    do: raise(ArgumentError, "action expects an atom attribute and two factor keywords")
+  def attr_move(_attribute, _first, _second, _options),
+    do: raise(ArgumentError, "transition expects an atom attribute and two factors")
 
   @doc "Builds a concurrent step from a nonempty list of actions."
   def step(actions, options \\ [])

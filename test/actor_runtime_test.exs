@@ -1,4 +1,5 @@
 defmodule LushView.ActorRuntimeTest do
+  import LushView.Actor, only: [add: 1, target: 1, rate: 1, base_rate: 1, milliseconds: 1]
   use ExUnit.Case, async: true
 
   alias LushView.ActorRuntime
@@ -215,12 +216,12 @@ defmodule LushView.ActorRuntimeTest do
               id: "patrol",
               steps: [
                 LushView.step([
-                  LushView.action(:x, target: 10, milliseconds: 100),
-                  LushView.action(:opacity, target: 0.5, milliseconds: 100)
+                  LushView.Actor.attr_move(:x, target(10), milliseconds(100)),
+                  LushView.Actor.attr_move(:opacity, target(0.5), milliseconds(100))
                 ]),
                 LushView.step([
-                  LushView.action(:x, target: 0, milliseconds: 100),
-                  LushView.action(:opacity, target: 1.0, milliseconds: 100)
+                  LushView.Actor.attr_move(:x, target(0), milliseconds(100)),
+                  LushView.Actor.attr_move(:opacity, target(1.0), milliseconds(100))
                 ])
               ],
               repeat: true
@@ -248,8 +249,8 @@ defmodule LushView.ActorRuntimeTest do
             initial_course: %{
               id: "invalid-later-step",
               steps: [
-                LushView.action(:x, target: -1.0e308, rate: 1.0e308),
-                LushView.action(:x, target: 1.0e308, base_rate: 1)
+                LushView.Actor.attr_move(:x, target(-1.0e308), rate(1.0e308)),
+                LushView.Actor.attr_move(:x, target(1.0e308), base_rate(1))
               ],
               repeat: false
             }
@@ -277,7 +278,7 @@ defmodule LushView.ActorRuntimeTest do
                          attributes: %{x: %{value: 0}},
                          initial_course: %{
                            id: "invalid-initial-step",
-                           steps: [LushView.action(:x, target: 10, rate: 0)],
+                           steps: [LushView.Actor.attr_move(:x, target(10), rate(0))],
                            repeat: false
                          }
                        ]
@@ -296,7 +297,7 @@ defmodule LushView.ActorRuntimeTest do
                :pilot,
                %{
                  id: "forward",
-                 steps: [LushView.action(:x, target: 20, milliseconds: 100)],
+                 steps: [LushView.Actor.attr_move(:x, target(20), milliseconds(100))],
                  repeat: false
                },
                started_at
@@ -311,7 +312,7 @@ defmodule LushView.ActorRuntimeTest do
                :pilot,
                %{
                  id: "return",
-                 steps: [LushView.action(:x, target: 0, milliseconds: 100)],
+                 steps: [LushView.Actor.attr_move(:x, target(0), milliseconds(100))],
                  repeat: false
                },
                started_at + 50
@@ -423,7 +424,7 @@ defmodule LushView.ActorRuntimeTest do
                :pilot,
                %{
                  id: "replacement",
-                 steps: [LushView.action(:x, add: -50, milliseconds: 500)],
+                 steps: [LushView.Actor.attr_move(:x, add(-50), milliseconds(500))],
                  repeat: false
                },
                sampled_at + 500
@@ -480,7 +481,7 @@ defmodule LushView.ActorRuntimeTest do
             vectors: [direction: {:x}],
             initial_course: %{
               id: "pilot-course",
-              steps: [LushView.action(:x, add: 100, milliseconds: 1_000)],
+              steps: [LushView.Actor.attr_move(:x, add(100), milliseconds(1_000))],
               repeat: true
             }
           ],
@@ -488,7 +489,7 @@ defmodule LushView.ActorRuntimeTest do
             attributes: %{y: %{value: 0}},
             initial_course: %{
               id: "drone-course",
-              steps: [LushView.action(:y, add: 100, milliseconds: 1_000)],
+              steps: [LushView.Actor.attr_move(:y, add(100), milliseconds(1_000))],
               repeat: true
             }
           ]
@@ -548,7 +549,7 @@ defmodule LushView.ActorRuntimeTest do
                :pilot,
                %{
                  id: "invalid",
-                 steps: [LushView.action(:z, target: 10, milliseconds: 100)],
+                 steps: [LushView.Actor.attr_move(:z, target(10), milliseconds(100))],
                  repeat: false
                },
                sampled_at
@@ -662,7 +663,7 @@ defmodule LushView.ActorRuntimeTest do
                %{
                  id: "stop",
                  repeat: false,
-                 steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+                 steps: [LushView.Actor.attr_move(:x, add(0), milliseconds(1))]
                },
                sampled_at
              )
@@ -779,7 +780,7 @@ defmodule LushView.ActorRuntimeTest do
                %{
                  id: "configured-course",
                  repeat: false,
-                 steps: [LushView.action(:x, add: 100, milliseconds: 1_000)]
+                 steps: [LushView.Actor.attr_move(:x, add(100), milliseconds(1_000))]
                },
                started_at
              )
@@ -1110,13 +1111,13 @@ defmodule LushView.ActorRuntimeTest do
     first_course = %{
       id: "first",
       repeat: false,
-      steps: [LushView.action(:x, target: 20, milliseconds: 1_000)]
+      steps: [LushView.Actor.attr_move(:x, target(20), milliseconds(1_000))]
     }
 
     second_course = %{
       id: "second",
       repeat: false,
-      steps: [LushView.action(:x, target: 40, milliseconds: 1_000)]
+      steps: [LushView.Actor.attr_move(:x, target(40), milliseconds(1_000))]
     }
 
     socket =
@@ -1242,13 +1243,13 @@ defmodule LushView.ActorRuntimeTest do
     moving_course = %{
       id: "shared-cycle",
       repeat: true,
-      steps: [LushView.action(:x, rate: 10, milliseconds: 1_000)]
+      steps: [LushView.Actor.attr_move(:x, rate(10), milliseconds(1_000))]
     }
 
     stop_course = %{
       id: "hold",
       repeat: false,
-      steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+      steps: [LushView.Actor.attr_move(:x, add(0), milliseconds(1))]
     }
 
     socket =
@@ -1298,7 +1299,7 @@ defmodule LushView.ActorRuntimeTest do
     moving_course = %{
       id: "shared-cycle",
       repeat: true,
-      steps: [LushView.action(:x, rate: 10, milliseconds: 1_000)]
+      steps: [LushView.Actor.attr_move(:x, rate(10), milliseconds(1_000))]
     }
 
     socket =
@@ -1318,7 +1319,7 @@ defmodule LushView.ActorRuntimeTest do
                %{
                  id: "hold",
                  repeat: false,
-                 steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+                 steps: [LushView.Actor.attr_move(:x, add(0), milliseconds(1))]
                }}
             ]
           ]
@@ -1354,15 +1355,15 @@ defmodule LushView.ActorRuntimeTest do
       id: "two-steps",
       repeat: true,
       steps: [
-        LushView.action(:x, add: 1, milliseconds: 1_000),
-        LushView.action(:x, add: 1, milliseconds: 500)
+        LushView.Actor.attr_move(:x, add(1), milliseconds(1_000)),
+        LushView.Actor.attr_move(:x, add(1), milliseconds(500))
       ]
     }
 
     hold_course = %{
       id: "hold",
       repeat: false,
-      steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+      steps: [LushView.Actor.attr_move(:x, add(0), milliseconds(1))]
     }
 
     socket =
@@ -1420,13 +1421,13 @@ defmodule LushView.ActorRuntimeTest do
     moving_course = %{
       id: "accumulating-repeat",
       repeat: true,
-      steps: [LushView.action(:x, add: 1, milliseconds: 1_000)]
+      steps: [LushView.Actor.attr_move(:x, add(1), milliseconds(1_000))]
     }
 
     hold_course = %{
       id: "hold",
       repeat: false,
-      steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+      steps: [LushView.Actor.attr_move(:x, add(0), milliseconds(1))]
     }
 
     socket =
@@ -1482,19 +1483,19 @@ defmodule LushView.ActorRuntimeTest do
     moving_course = %{
       id: "moving",
       repeat: true,
-      steps: [LushView.action(:x, add: 1, milliseconds: 1_000)]
+      steps: [LushView.Actor.attr_move(:x, add(1), milliseconds(1_000))]
     }
 
     first_course = %{
       id: "first",
       repeat: false,
-      steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+      steps: [LushView.Actor.attr_move(:x, add(0), milliseconds(1))]
     }
 
     second_course = %{
       id: "second",
       repeat: false,
-      steps: [LushView.action(:x, add: 5, milliseconds: 500)]
+      steps: [LushView.Actor.attr_move(:x, add(5), milliseconds(500))]
     }
 
     socket =
@@ -1554,19 +1555,19 @@ defmodule LushView.ActorRuntimeTest do
     moving_course = %{
       id: "moving",
       repeat: true,
-      steps: [LushView.action(:x, add: 1, milliseconds: 1_000)]
+      steps: [LushView.Actor.attr_move(:x, add(1), milliseconds(1_000))]
     }
 
     first_course = %{
       id: "first",
       repeat: true,
-      steps: [LushView.action(:x, add: 5, milliseconds: 500)]
+      steps: [LushView.Actor.attr_move(:x, add(5), milliseconds(500))]
     }
 
     second_course = %{
       id: "second",
       repeat: true,
-      steps: [LushView.action(:x, add: 10, milliseconds: 500)]
+      steps: [LushView.Actor.attr_move(:x, add(10), milliseconds(500))]
     }
 
     socket =
@@ -1643,19 +1644,19 @@ defmodule LushView.ActorRuntimeTest do
     moving_course = %{
       id: "moving",
       repeat: true,
-      steps: [LushView.action(:x, add: 1, milliseconds: 1_000)]
+      steps: [LushView.Actor.attr_move(:x, add(1), milliseconds(1_000))]
     }
 
     first_course = %{
       id: "first",
       repeat: true,
-      steps: [LushView.action(:x, add: 5, milliseconds: 500)]
+      steps: [LushView.Actor.attr_move(:x, add(5), milliseconds(500))]
     }
 
     second_course = %{
       id: "second",
       repeat: true,
-      steps: [LushView.action(:x, add: 10, milliseconds: 500)]
+      steps: [LushView.Actor.attr_move(:x, add(10), milliseconds(500))]
     }
 
     socket =
@@ -1752,13 +1753,13 @@ defmodule LushView.ActorRuntimeTest do
     moving_course = %{
       id: "shared-cycle",
       repeat: true,
-      steps: [LushView.action(:x, rate: 10, milliseconds: 1_000)]
+      steps: [LushView.Actor.attr_move(:x, rate(10), milliseconds(1_000))]
     }
 
     stop_course = %{
       id: "hold",
       repeat: false,
-      steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+      steps: [LushView.Actor.attr_move(:x, add(0), milliseconds(1))]
     }
 
     checkpoints = [
@@ -1835,13 +1836,13 @@ defmodule LushView.ActorRuntimeTest do
     moving_course = %{
       id: "moving",
       repeat: true,
-      steps: [LushView.action(:x, rate: 10, milliseconds: 1_000)]
+      steps: [LushView.Actor.attr_move(:x, rate(10), milliseconds(1_000))]
     }
 
     hold_course = %{
       id: "hold",
       repeat: false,
-      steps: [LushView.action(:x, add: 0, milliseconds: 1)]
+      steps: [LushView.Actor.attr_move(:x, add(0), milliseconds(1))]
     }
 
     socket =
@@ -2051,7 +2052,7 @@ defmodule LushView.ActorRuntimeTest do
                %{
                  id: "active-before-pointer",
                  repeat: false,
-                 steps: [LushView.action(:x, target: 0, base_rate: 1)]
+                 steps: [LushView.Actor.attr_move(:x, target(0), base_rate(1))]
                },
                sampled_at
              )
@@ -2284,7 +2285,7 @@ defmodule LushView.ActorRuntimeTest do
       ActionCourse.start_course(
         %{
           id: "course-1",
-          steps: [LushView.action(:x, add: 0, milliseconds: 10_000)],
+          steps: [LushView.Actor.attr_move(:x, add(0), milliseconds(10_000))],
           repeat: false
         },
         actor.attributes,
@@ -2454,11 +2455,11 @@ defmodule LushView.ActorRuntimeTest do
     course_steps =
       if Keyword.get(options, :pause_course?, false) do
         [
-          LushView.action(:x, add: 0, milliseconds: 10_000),
-          LushView.action(:x, add: 100, milliseconds: 1_000)
+          LushView.Actor.attr_move(:x, add(0), milliseconds(10_000)),
+          LushView.Actor.attr_move(:x, add(100), milliseconds(1_000))
         ]
       else
-        [LushView.action(:x, add: 100, milliseconds: 1_000)]
+        [LushView.Actor.attr_move(:x, add(100), milliseconds(1_000))]
       end
 
     actors = [
@@ -2480,7 +2481,7 @@ defmodule LushView.ActorRuntimeTest do
               attributes: %{y: %{value: 0}},
               initial_course: %{
                 id: "drone-course",
-                steps: [LushView.action(:y, add: 100, milliseconds: 1_000)],
+                steps: [LushView.Actor.attr_move(:y, add(100), milliseconds(1_000))],
                 repeat: true
               }
             ]
