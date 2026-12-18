@@ -89,6 +89,55 @@ function captureTimeouts() {
 }
 
 {
+  const originalWindow = globalThis.window
+  const windowRef = {}
+  globalThis.window = windowRef
+  const root = rootWith(element("control"), element("target"))
+  const handlers = new Map()
+  const scheduled = []
+  let now = 1000
+  const clock = mock.method(performance, "now", () => now)
+  const timers = mock.method(globalThis, "setTimeout", (callback, delay) => {
+    scheduled.push({callback, delay})
+    return scheduled.length
+  })
+  const clearTimers = mock.method(globalThis, "clearTimeout", () => {})
+  const hook = {
+    el: root,
+    handleEvent(name, callback) { handlers.set(name, callback); return name },
+    removeHandleEvent(name) { handlers.delete(name) },
+    pushEvent(name, _payload, callback) {
+      if (name === "lush:clock_ping") callback?.({server_time_ms: now})
+    },
+  }
+  const lifecycle = createLushActorHook({actorSnapThreshold: 1})
+  try {
+    lifecycle.mounted.call(hook)
+    const receive = handlers.get("lush:actor_snapshot")
+    const course = {id: "move", origin: {x: 10, y: 20}, started_at: 1000, repeat: false,
+      steps: [{completion: "all", actions: [{attribute: "x", factors: {add: 20, milliseconds: 1000}}]}]}
+    const snapshot = {actor: "pilot", sampled_at_ms: 1000, values: {x: 10, y: 20},
+      change_rates: {x: 20, y: 0}, vectors: {position: ["x", "y"]},
+      reconciliation: "client_responsive", course}
+    receive(snapshot)
+    scheduled.find(timer => timer.delay === 500).callback()
+    now = 1500
+    receive({...snapshot, sampled_at_ms: 1200, values: {x: 14, y: 20}})
+    const actor = windowRef.LushView.actors.get("pilot", {within: root})
+    assert.equal(actor.server.sameCourse, true, "unchanged courses still publish the latest comparison")
+    assert.deepEqual(actor.server.historicalValues, {x: 14, y: 20},
+      "public updates expose the logical position at the server sample time")
+  } finally {
+    lifecycle.destroyed.call(hook)
+    clock.mock.restore()
+    timers.mock.restore()
+    clearTimers.mock.restore()
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  }
+}
+
+{
   const root = rootWith(element("control"), element("target"))
   const eventHandlers = new Map()
   const pushed = []

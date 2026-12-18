@@ -78,7 +78,7 @@ defmodule LushView.TemporalReconciliationTest do
     assert actor.attributes.x.value == 10
   end
 
-  test "thresholds use the historical divergence, not the receipt-time distance" do
+  test "thresholds preserve the historical divergence of persistent trajectories" do
     for {threshold, expected} <- [{5, %{}}, {3, %{x: 6}}] do
       socket =
         ActorRuntime.advance(
@@ -92,6 +92,40 @@ defmodule LushView.TemporalReconciliationTest do
       assert actor.targets == expected
       assert actor.attributes.x.value == 10
     end
+  end
+
+  test "a responsive policy considers divergence at receipt as well as at the sample time" do
+    for policy <- [:client_responsive, :furthest_progress],
+        {x, rate, historical, present, targets} <- [
+          {1, 18, 4, 0, %{}},
+          {1, 10, 4, 4, %{x: 6}},
+          {5, 20, 0, 5, %{}},
+          {3, 22, 2, 4, %{}}
+        ] do
+      socket =
+        ActorRuntime.advance(
+          socket(%{policy: policy, snap_threshold: 3}),
+          1000
+        )
+
+      report = %{report(x, 500, 500) | change_rates: %{x: rate}}
+      assert {:ok, socket} = ActorRuntime.reconcile(socket, :pilot, report, 1000)
+      actor = socket.private.lush_view.actors["pilot"]
+      assert actor.last_comparison.vectors.position.divergence == historical
+      assert actor.last_comparison.present.vectors.position.divergence == present
+      assert actor.targets == targets
+      assert actor.attributes.x.value == 10
+    end
+  end
+
+  test "receipt advances the local logical state before comparing it" do
+    report = %{report(1, 500, 500) | change_rates: %{x: 18}}
+    assert {:ok, socket} = ActorRuntime.reconcile(socket(), :pilot, report, 1000)
+    actor = socket.private.lush_view.actors["pilot"]
+    assert actor.last_comparison.vectors.position.divergence == 4
+    assert actor.last_comparison.present.vectors.position.divergence == 0
+    assert actor.attributes.x.value == 10
+    assert actor.targets == %{}
   end
 
   test "historical course simulation leaves the live cursor and instantaneous steps alone" do

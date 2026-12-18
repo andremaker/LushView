@@ -290,7 +290,7 @@ export function createLushActorHook({
                 extrapolation: snapshot.extrapolation,
                 course: snapshot.course,
               },
-              server: {sample: result.serverSample, sameCourse: true},
+              server: {sample: result.serverSample, historicalValues: result.historicalValues, sameCourse: true},
               controls: {
                 definitions: snapshot.controls,
                 inputs: snapshot.control_inputs,
@@ -320,6 +320,7 @@ export function createLushActorHook({
                 sample: result.serverSample,
                 projectedValues: result.projectedServerValues,
                 vectorActions: result.vectorActions,
+                historicalValues: result.historicalValues,
               },
               controls: {
                 definitions: snapshot.controls,

@@ -158,8 +158,24 @@ the sample's rates or course progression. Rendering offsets do not participate
 in comparison. Client-authoritative reports are accepted independently of
 prediction disagreement, subject to report validation.
 
+The comparison's top-level fields describe divergence at the sample time.
+`present` contains a second comparison between the projected remote state and
+the current local logical state. Both are available to the reconciliation
+policy. Responsive and furthest-progress policies correct only when both
+historical and present divergence exceed the threshold. This avoids correcting
+a discrepancy that has already converged or was within tolerance at sample time. A server-side stopped-vector report still settles at the
+exact endpoint. Browser projections respect any configured prediction horizon.
+
+For a client-authoritative actor, the initial server snapshot establishes the
+actor. Subsequent server state and course snapshots are ignored, regardless of
+clock synchronization. Local controls and courses own its state thereafter.
+Control definitions can still be updated through the separate controls event.
+
 The browser's receive result exposes the comparison separately from vector
-actions. An unavailable comparison yields `"uncompared"` vector actions.
+actions. Its `historicalValues` contains the local logical values at the
+mapped server sample time, or `null` when history is unavailable. The same
+values are exposed as `actor.server.historicalValues` in public actor updates.
+An unavailable comparison yields `"uncompared"` vector actions.
 Duplicate samples and samples older than the last compared sample cannot
 trigger corrections. The latest received sample may be newer than the latest
 successfully compared sample.

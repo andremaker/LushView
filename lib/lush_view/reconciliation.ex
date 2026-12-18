@@ -83,7 +83,13 @@ defmodule LushView.Reconciliation do
     }
   end
 
-  @doc "Return policy decisions without changing either state."
+  @doc """
+  Return policy decisions without changing either state.
+
+  The comparison's top-level fields describe the sample time. Its optional
+  `:present` comparison describes the projected remote and current local
+  logical states. Older callers may provide only the sample-time comparison.
+  """
   def evaluate(comparison, reconciliation, bases, options \\ []) do
     config = if is_map(reconciliation), do: reconciliation, else: %{}
     policy = Map.get(config, :policy, Map.get(config, "policy", reconciliation))
@@ -119,8 +125,11 @@ defmodule LushView.Reconciliation do
       )
 
     remote_rates = Keyword.get(options, :remote_rates)
+    present = Map.get(comparison, :present, comparison)
 
     Map.new(comparison.vectors, fn {name, result} ->
+      current = Map.fetch!(present.vectors, name)
+
       threshold =
         cond do
           is_number(explicit) ->
@@ -151,7 +160,7 @@ defmodule LushView.Reconciliation do
               Enum.all?(Map.keys(result.delta), &(Map.get(remote_rates, &1, 0) == 0)) ->
             :settle
 
-          result.divergence > threshold ->
+          result.divergence > threshold and current.divergence > threshold ->
             :correct
 
           true ->

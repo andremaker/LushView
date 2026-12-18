@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import {createActorAdapter} from "./support/actor_protocol.js"
+import {createActorRuntime} from "../../priv/static/assets/js/lush_actor_runtime.js"
 
 const updates = []
 const adapter = createActorAdapter({onState: (actor, state, meta) => updates.push({actor, state, meta})})
@@ -92,12 +93,12 @@ const elapsedServerSample = elapsedServerAdapter.receiveSnapshot({
   vectors: {position: ["x", "y"]},
   reconciliation: {policy: "client_responsive", snap_window_ms: 500},
 }, {clientNowMs: 1325, serverMinusClientMs: 20})
-assert.equal(elapsedServerSample.vectorActions.position.action, "snap",
-  "threshold comparison uses the local state at the server sample time")
+assert.equal(elapsedServerSample.vectorActions.position.action, "preserve",
+  "the projected state is already inside the current threshold")
 assert.equal(elapsedServerSample.vectorActions.position.divergence, 148,
   "divergence is measured at matching timestamps")
-assert.ok(Math.abs(elapsedServerSample.state.values.x - 62.1) < 1e-9,
-  "an over-threshold sample is projected to the present")
+assert.equal(elapsedServerSample.state.values.x, 148,
+  "historical divergence alone does not correct the current state")
 assert.deepEqual(elapsedServerSample.state.changeRates, {x: 0, y: 0},
   "the snap preserves the client's logical rates")
 assert.ok(Math.abs(elapsedServerSample.projectedServerValues.x - 62.1) < 1e-9,
@@ -151,6 +152,53 @@ assert.equal(perVector.vectorActions.motion.action, "preserve",
 assert.equal(perVector.vectorActions.light.action, "snap",
   "the slower vector uses its own smaller base-speed window")
 
+for (const offset of [null, 0]) {
+  const updates = []
+  const local = createActorAdapter({onState: (...args) => updates.push(args)})
+  local.attachActor("camera", {
+    values: {yaw: 10}, changeRates: {yaw: 5}, sampledAtMs: 1_000,
+    vectors: {rotation: ["yaw"]}, reconciliation: "client_authoritative",
+  })
+  const result = local.receiveSnapshot({
+    actor: "camera", sampled_at_ms: 1_100, values: {yaw: 90}, change_rates: {yaw: 0},
+    reconciliation: "server_authoritative",
+    course: {id: "server-course", started_at: 1_100, origin: {yaw: 90}, repeat: false,
+      steps: [{completion: "all", actions: [{attribute: "yaw", factors: {target: 180, milliseconds: 1000}}]}]},
+  }, {clientNowMs: 1_200, serverMinusClientMs: offset})
+  assert.equal(result.accepted, false, "server snapshots cannot replace client authority")
+  assert.equal(local.getState("camera", 1_400).values.yaw, 12)
+  assert.equal(local.getState("camera", 1_400).courseActive, false)
+  assert.equal(local.latestServerSample("camera"), null, "ignored state is not used for comparison")
+  assert.equal(updates.length, 0, "ignored snapshots do not publish actor updates")
+}
+
+{
+  const adapter = createActorAdapter()
+  const initial = adapter.receiveSnapshot({
+    actor: "camera", sampled_at_ms: 1_000, values: {yaw: 20}, change_rates: {yaw: 0},
+    reconciliation: "client_authoritative",
+  }, {clientNowMs: 1_000, serverMinusClientMs: 0})
+  assert.equal(initial.accepted, true, "the first snapshot initializes the actor")
+  assert.equal(adapter.getState("camera", 1_000).values.yaw, 20)
+  const update = adapter.receiveSnapshot({
+    actor: "camera", sampled_at_ms: 1_100, values: {yaw: 90}, change_rates: {yaw: 0},
+    reconciliation: "client_authoritative",
+  }, {clientNowMs: 1_100, serverMinusClientMs: 0})
+  assert.equal(update.ignoredClientAuthoritativeSnapshot, true)
+  assert.equal(adapter.getState("camera", 1_100).values.yaw, 20)
+}
+
+{
+  const runtime = createActorRuntime({values: {yaw: 10}, changeRates: {yaw: 5}, sampledAtMs: 1_000,
+    vectors: {rotation: ["yaw"]}})
+  const result = runtime.receive({sampled_at_ms: 1_100, values: {yaw: 90}, change_rates: {yaw: 0}}, {
+    clientNowMs: 1_200, serverMinusClientMs: 0, policy: "client_authoritative",
+  })
+  assert.equal(result.accepted, false)
+  assert.equal(runtime.sample(1_400).values.yaw, 12)
+  assert.equal(runtime.latestServerSample(), null)
+}
+
 const clientAuthorityAdapter = createActorAdapter()
 clientAuthorityAdapter.attachActor("client", {
   values: {x: 80, y: 0},
@@ -171,8 +219,7 @@ const clientAuthority = clientAuthorityAdapter.receiveSnapshot({
   vectors: {position: ["x", "y"]},
   reconciliation: {policy: "client_authoritative", snap_window_ms: 500},
 }, {clientNowMs: 1000, serverMinusClientMs: 0})
-assert.equal(clientAuthority.vectorActions.position.action, "preserve",
-  "client-authoritative policy still preserves within-threshold client state")
+assert.equal(clientAuthority.ignoredClientAuthoritativeSnapshot, true)
 const clientAuthorityOutsideThreshold = clientAuthorityAdapter.receiveSnapshot({
   actor: "client",
   sampled_at_ms: 1_100,
@@ -183,8 +230,8 @@ const clientAuthorityOutsideThreshold = clientAuthorityAdapter.receiveSnapshot({
   vectors: {position: ["x", "y"]},
   reconciliation: {policy: "client_authoritative", snap_window_ms: 500},
 }, {clientNowMs: 1_100, serverMinusClientMs: 0})
-assert.equal(clientAuthorityOutsideThreshold.vectorActions.position.action, "preserve",
-  "client-authoritative policy preserves valid local state regardless of divergence")
+assert.equal(clientAuthorityOutsideThreshold.ignoredClientAuthoritativeSnapshot, true,
+  "client-authoritative policy ignores server state regardless of divergence")
 assert.equal(clientAuthorityAdapter.getState("client", 1_100).values.x, 80)
 assert.equal(clientAuthorityAdapter.reportSample("client", 1_100).values.x, 80,
   "client-authoritative policy does not send a client-responsive snap recovery target")
@@ -217,9 +264,66 @@ const delayedPresetSnapshot = authoritativeCameraAdapter.receiveSnapshot({
   actor: "camera", sampled_at_ms: 1_150, values: {yaw: 0, pitch: 0}, change_rates: {yaw: 0, pitch: 0},
   reconciliation: "client_authoritative", course: delayedPresetCourse,
 }, {clientNowMs: 1_150, serverMinusClientMs: 0})
-assert.equal(delayedPresetSnapshot.ignoredCourseSnapshot, true,
-  "an older server course cannot overtake a newer client-authoritative input")
+assert.equal(delayedPresetSnapshot.ignoredClientAuthoritativeSnapshot, true,
+  "server courses cannot overtake client-authoritative input")
 assert.deepEqual(authoritativeCameraAdapter.getState("camera", 1_200).values, {yaw: 0, pitch: -9})
+
+// Without a clock offset, a server course cannot be ordered against local input.
+const unsynchronizedCamera = createActorAdapter()
+unsynchronizedCamera.attachActor("camera", {
+  values: {yaw: 0, pitch: 0, radius: 16}, changeRates: {yaw: 0, pitch: 0, radius: 0},
+  changeRateBases: {yaw: 90, pitch: 90}, vectors: {}, sampledAtMs: 1_000,
+  reconciliation: "client_authoritative",
+  controls: {
+    look: {type: "keyboard", inputs: [{actor: "camera", kind: "attribute", name: "pitch"}]},
+    zoom: {type: "custom", inputs: [{actor: "camera", kind: "attribute", name: "radius"}]},
+  },
+})
+unsynchronizedCamera.applyControlInput("camera", "look", {
+  kind: "attribute", name: "pitch", change_rate: -90,
+}, 1_100)
+unsynchronizedCamera.applyControlInput("camera", "zoom", {
+  kind: "attribute", name: "radius", delta: -6,
+}, 1_120)
+const unorderedPreset = unsynchronizedCamera.receiveSnapshot({
+  actor: "camera", sampled_at_ms: 1_150, values: {yaw: 0, pitch: 0, radius: 16},
+  change_rates: {yaw: 0, pitch: 0, radius: 0}, reconciliation: "client_authoritative",
+  course: {...delayedPresetCourse, origin: {yaw: 0, pitch: 0, radius: 16}},
+}, {clientNowMs: 1_150, serverMinusClientMs: null})
+assert.equal(unorderedPreset.ignoredClientAuthoritativeSnapshot, true,
+  "an unsynchronized course cannot supersede client-authoritative input")
+assert.deepEqual(unsynchronizedCamera.getState("camera", 1_200).values, {yaw: 0, pitch: -9, radius: 10})
+
+// Even a newer server course cannot supersede client authority.
+const newerPreset = unsynchronizedCamera.receiveSnapshot({
+  actor: "camera", sampled_at_ms: 1_300, values: {yaw: 0, pitch: 0, radius: 16},
+  change_rates: {yaw: 0, pitch: 0, radius: 0}, reconciliation: "client_authoritative",
+  course: {...delayedPresetCourse, id: "new-preset", started_at: 1_300,
+    origin: {yaw: 0, pitch: 0, radius: 16}},
+}, {clientNowMs: 1_300, serverMinusClientMs: 0})
+assert.equal(newerPreset.ignoredClientAuthoritativeSnapshot, true)
+assert.notEqual(newerPreset.state.courseId, "new-preset")
+
+for (const localAction of ["course", "displacement"]) {
+  const adapter = createActorAdapter()
+  adapter.attachActor("camera", {
+    values: {yaw: 0, pitch: 0}, sampledAtMs: 1_000, reconciliation: "client_authoritative",
+  })
+  if (localAction === "course") {
+    adapter.startCourse("camera", {...delayedPresetCourse, id: "local-course"}, {
+      nowMs: 1_100, startedAtMs: 1_100,
+    })
+  } else {
+    adapter.applyDisplacement("camera", {yaw: 0, pitch: -6}, 1_100)
+  }
+  const received = adapter.receiveSnapshot({
+    actor: "camera", sampled_at_ms: 1_150, values: {yaw: 0, pitch: 0},
+    change_rates: {yaw: 0, pitch: 0}, reconciliation: "client_authoritative", course: delayedPresetCourse,
+  }, {clientNowMs: 1_150, serverMinusClientMs: null})
+  assert.equal(received.ignoredClientAuthoritativeSnapshot, true, `${localAction} is client input too`)
+  assert.deepEqual(adapter.getState("camera", 1_200).values,
+    localAction === "course" ? {yaw: 9, pitch: 0} : {yaw: 0, pitch: -6})
+}
 
 const activeCourseAdapter = createActorAdapter()
 activeCourseAdapter.attachActor("camera", {

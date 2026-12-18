@@ -1404,6 +1404,15 @@ defmodule LushView.ActorRuntime do
       bounds = Map.new(attributes, fn {name, state} -> {name, state.boundaries} end)
       projected = advance_values(values, change_rates, bounds, age_ms)
 
+      socket = advance_actor(socket, actor_name, now_ms)
+      actor_state = get_in(runtime(socket), [@actors_key, actor_name])
+
+      comparison =
+        if comparison do
+          local = Map.new(actor_state.attributes, fn {name, state} -> {name, state.value} end)
+          Map.put(comparison, :present, Reconciliation.compare(local, projected.values, vectors))
+        end
+
       decisions =
         if comparison,
           do:
@@ -1414,9 +1423,6 @@ defmodule LushView.ActorRuntime do
               remote_rates: change_rates
             ),
           else: %{}
-
-      socket = advance_actor(socket, actor_name, now_ms)
-      actor_state = get_in(runtime(socket), [@actors_key, actor_name])
 
       actor_state = %{
         actor_state

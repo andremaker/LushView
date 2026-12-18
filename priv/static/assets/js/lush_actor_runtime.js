@@ -11,13 +11,17 @@ export function compareTemporal(local, remote, vectors) {
   }))}
 }
 
-/** Evaluate a comparison without modifying logical or presented state. */
+/** Evaluate sample-time and present logical comparisons without changing state. */
 export function evaluateTemporal(comparison, threshold, policy) {
+  const present = comparison.present ?? comparison
   return Object.fromEntries(Object.entries(comparison.vectors).map(([name, result]) => {
+    const current = present.vectors[name]
     const limit = typeof threshold === "number" ? threshold : threshold?.[name] ?? 0
+    // Correct only when both comparisons exceed the tolerance.
     const action = policy === "client_authoritative" ? "preserve" :
-      policy === "server_authoritative" ? (result.different ? "correct" : "preserve") :
-      result.divergence > limit ? "correct" : "preserve"
+      policy === "server_authoritative" ? (current.different ? "correct" : "preserve") :
+      result.divergence > limit && current.divergence > limit
+        ? "correct" : "preserve"
     return [name, action]
   }))
 }
@@ -191,7 +195,7 @@ export function createActorRuntime({
     }
     serverCourseCheckpoint = {id: course.id, startedAt: course.started_at, origin: {...course.origin},
       elapsedMs, cursor, values: {...values}}
-    return advanceActionCourse(cursor, values, ageMs).values
+    return advanceActionCourse(cursor, values, ageMs)
   }
 
   function advanceSnapRecovery(nowMs) {
@@ -520,11 +524,15 @@ export function createActorRuntime({
         (serverMinusClientMs !== null && !Number.isFinite(serverMinusClientMs))) {
       throw new TypeError("clientNowMs must be finite and serverMinusClientMs must be finite or null")
     }
-    if (reconcile && Object.keys(reconciledVectors).length > 0) {
-      validateThresholds(threshold, Object.keys(reconciledVectors))
-    }
     if (clientNowMs < localSampledAtMs) {
       throw new RangeError("clientNowMs cannot precede the current logical state")
+    }
+    // Client authority owns the logical state and courses after initialization.
+    if (reconcile && clientAuthoritativePolicy(policy)) {
+      return {accepted: false, ignoredClientAuthoritativeSnapshot: true, state: sample(clientNowMs)}
+    }
+    if (reconcile && Object.keys(reconciledVectors).length > 0) {
+      validateThresholds(threshold, Object.keys(reconciledVectors))
     }
     if (receivedSamples.has(serverSample.sampled_at_ms) ||
         (lastComparedServerAtMs !== null && serverSample.sampled_at_ms < lastComparedServerAtMs)) {
@@ -574,16 +582,30 @@ export function createActorRuntime({
         comparisonVectors = {...comparisonVectors, [name]: remaining}
       }
     }
-    const comparison = historicalValues ? compareTemporal(historicalValues, incomingValues, comparisonVectors) : null
+    // Compare the projected logical state, including the configured prediction
+    // horizon, without applying presentation offsets.
+    const projectedCourse = course && courseStartedAtIsServerTime &&
+      (historicalValues || courseChanged || !reconcile)
+      ? projectCourseSample(course, incomingValues, serverSample.sampled_at_ms,
+        serverSampleAgeMs, baseRates, boundaries) : null
+    const presentRemote = projectedCourse?.values ?? projectedServer.values
+    const comparison = historicalValues ? {
+      ...compareTemporal(historicalValues, incomingValues, comparisonVectors),
+      present: compareTemporal(previouslySampled.values, presentRemote, comparisonVectors),
+    } : null
     const decisions = comparison ? evaluateTemporal(comparison, threshold, policy) : {}
-    if (course && serverSampleAgeMs > 0 && courseStartedAtIsServerTime &&
+    let courseProjection = null
+    if (projectedCourse &&
         (courseChanged || !reconcile || Object.values(decisions).includes("correct"))) {
-      incomingTargets = projectCourseSample(course, incomingValues, serverSample.sampled_at_ms,
-        serverSampleAgeMs, baseRates, boundaries)
+      courseProjection = projectedCourse
+      incomingTargets = courseProjection.values
     }
-    if (course !== undefined && !courseChanged && incomingCourseId !== null && serverMinusClientMs !== null) {
+    if (course !== undefined && !courseChanged && incomingCourseId !== null &&
+        serverMinusClientMs !== null && !courseProjection) {
       catchUpCourse(courseElapsedAt(course, clientNowMs, serverMinusClientMs, serverSample.sampled_at_ms))
     }
+    const previousCourseCursor = actionCourseCursor
+    const previousCourseActive = actionCourseActive
     const reconciliationState = courseChanged ? previouslySampled : snapshot(false)
     const vectorActionEntries = []
     const snappedAttributes = new Set()
@@ -606,7 +628,9 @@ export function createActorRuntime({
     }
     let vectorActions = Object.fromEntries(vectorActionEntries)
     const correctionAttributes = smoothCorrection
-      ? new Set([...snappedAttributes].filter(name => incomingTargets[name] !== reconciliationState.values[name]))
+      ? new Set([...snappedAttributes].filter(name => courseProjection
+        ? Math.abs(incomingTargets[name] - reconciliationState.values[name]) > 1e-6
+        : incomingTargets[name] !== reconciliationState.values[name]))
       : thresholdSnappedAttributes
     let correction = correctionAttributes.size > 0 ? {
       actor,
@@ -621,10 +645,7 @@ export function createActorRuntime({
       serverSample,
     } : null
     if (correction && beforeClientCorrection?.(correction) === false) {
-      for (const attribute of new Set([...correctionAttributes, ...thresholdSnappedAttributes])) {
-        snappedAttributes.delete(attribute)
-        thresholdSnappedAttributes.delete(attribute)
-      }
+      snappedAttributes.clear()
       thresholdSnappedAttributes.clear()
       for (const [, action] of vectorActionEntries) {
         if (action.action === "snap" || action.action === "correction") action.action = "deferred"
@@ -652,7 +673,7 @@ export function createActorRuntime({
           name, snappedAttributes.has(name) ? (extrapolate ? predictionRates[name] : incomingRates[name]) : rate,
         ]))
       }
-      if (snapRecovery) {
+      if (snapRecovery && !courseProjection) {
         snapRecovery.courseCursor = actionCourseCursor
         snapRecovery.courseActive = actionCourseActive
       }
@@ -664,6 +685,20 @@ export function createActorRuntime({
             ? (extrapolate ? predictionRates[name] : incomingRates[name]) : rate,
         ]))
       }
+    }
+
+    // The projected values belong to this cursor. Keep both together when
+    // selecting the server course, including when only its phase changed.
+    if (courseProjection && snappedAttributes.size > 0) {
+      actionCourseCursor = courseProjection.cursor
+      actionCourseId = course.id
+      actionCourseStartedAt = course.started_at
+      actionCourseStartedAtIsServerTime = true
+      actionCourseElapsedMs = Math.max(0, serverSample.sampled_at_ms + serverSampleAgeMs - course.started_at)
+      actionCourseActive = !courseProjection.completed
+      currentRates = Object.fromEntries(Object.entries(currentRates).map(([name, rate]) => [
+        name, snappedAttributes.has(name) ? courseProjection.changeRates[name] : rate,
+      ]))
     }
 
     if (courseChanged || snappedAttributes.size > 0) {
@@ -696,8 +731,10 @@ export function createActorRuntime({
           snapRecovery.values[attribute] = reconciliationState.values[attribute]
           snapRecovery.changeRates[attribute] = reconciliationState.changeRates[attribute]
         }
-        snapRecovery.courseCursor = actionCourseCursor
-        snapRecovery.courseActive = actionCourseActive
+        if (!courseProjection) {
+          snapRecovery.courseCursor = actionCourseCursor
+          snapRecovery.courseActive = actionCourseActive
+        }
         lastRecoverySnapSampleAtMs = Math.max(lastRecoverySnapSampleAtMs ?? -Infinity, serverSample.sampled_at_ms)
       } else if (lastRecoverySnapSampleAtMs === null ||
           serverSample.sampled_at_ms > lastRecoverySnapSampleAtMs) {
@@ -707,8 +744,8 @@ export function createActorRuntime({
           changeRates: Object.fromEntries(Object.entries(reconciliationState.changeRates)),
           sampledAtMs: clientNowMs,
           expiresAtMs: clientNowMs + serverSampleAgeMs,
-          courseCursor: actionCourseCursor,
-          courseActive: actionCourseActive,
+          courseCursor: courseProjection ? previousCourseCursor : actionCourseCursor,
+          courseActive: courseProjection ? previousCourseActive : actionCourseActive,
         }
         lastRecoverySnapSampleAtMs = serverSample.sampled_at_ms
       }
@@ -743,6 +780,7 @@ export function createActorRuntime({
       projectedServerValues: projectedServer.values,
       vectorActions,
       comparison,
+      historicalValues,
       serverSample: copyServerSample(lastServerSample),
     }
   }
@@ -918,7 +956,6 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       contributions: new Map(),
       courseId: null,
       courseOrigin: null,
-      lastClientInputAtMs: null,
     }
     actors.set(actor, entry)
     for (const [name, control] of Object.entries(entry.controls)) indexControl(actor, name, control)
@@ -1039,26 +1076,17 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
         return {accepted: false, reason: "actor_exists", state: null}
       }
     }
-    const reconciliation = snapshot.reconciliation ?? entry?.reconciliation ?? null
-    const staleClientAuthoritativeCourse = clientAuthoritativePolicy(reconciliation) &&
-      entry?.lastClientInputAtMs !== null && entry?.lastClientInputAtMs !== undefined &&
-      serverMinusClientMs !== null && snapshot.course &&
-      Number.isFinite(snapshot.course.started_at) &&
-      snapshot.course.started_at <= entry.lastClientInputAtMs + serverMinusClientMs
-    if (staleClientAuthoritativeCourse) {
-      const serverSample = entry.runtime.observeServerSample({
-        sampled_at_ms: snapshot.sampled_at_ms,
-        values: snapshot.values,
-        change_rates: snapshot.change_rates ?? {},
-      }, snapshot.course)
+    // Use the actor's established policy. Server snapshots cannot change it
+    // or supply values, rates, or courses for an existing client-owned actor.
+    if (entry && clientAuthoritativePolicy(entry.reconciliation)) {
       return {
         accepted: false,
-        ignoredCourseSnapshot: true,
+        ignoredClientAuthoritativeSnapshot: true,
         initial: false,
         state: entry.runtime.sample(clientNowMs),
-        serverSample,
       }
     }
+    const reconciliation = snapshot.reconciliation ?? entry?.reconciliation ?? null
     const sameCourseId = entry?.courseId && snapshot.course?.id === entry.courseId
     const originChanged = sameCourseId && snapshot.course?.origin && entry.courseOrigin &&
       !sameNumericRecord(snapshot.course.origin, entry.courseOrigin)
@@ -1066,12 +1094,10 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       furthestProgressPolicy(snapshot.reconciliation ?? entry.reconciliation)
     const serverWonFurthestProgress = snapshot.furthest_progress_winner === "server" &&
       furthestProgressPolicy(reconciliation) && snapshot.course?.id !== entry?.courseId
-    const receivedCourse = serverWonFurthestProgress && snapshot.course
+    const receivedCourse = serverWonFurthestProgress && snapshot.course && serverMinusClientMs === null
       ? {
           ...snapshot.course,
-          started_at: serverMinusClientMs === null
-            ? clientNowMs
-            : clientNowMs + serverMinusClientMs,
+          started_at: clientNowMs,
         }
       : snapshot.course ?? null
     const policy = reconciliation && typeof reconciliation === "object" ? reconciliation.policy : reconciliation
@@ -1271,7 +1297,6 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
       })
       entry.courseId = null
       entry.courseOrigin = null
-      if (clientAuthoritative) entry.lastClientInputAtMs = nowMs
       if (typeof onState === "function") onState(actor, state, {accepted: true, control, input})
       return {accepted: true, state}
     }
@@ -1301,7 +1326,6 @@ export function createActorAdapter({onState, thresholdForActor} = {}) {
     if (clientAuthoritative) {
       entry.courseId = null
       entry.courseOrigin = null
-      entry.lastClientInputAtMs = nowMs
     }
     if (typeof onState === "function") onState(actor, state, {accepted: true, control, input})
     return {accepted: true, state}
